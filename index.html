@@ -5912,9 +5912,10 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
     let h = 0, i = 0, a = 0;
     const rec = sess.records || {};
     Object.values(rec).forEach(st => {
-      if (st === 'H') h++;
-      else if (st === 'I') i++;
-      else if (st === 'A') a++;
+      const sv = (typeof st === 'string' ? st : (st && st.status) || '').toLowerCase();
+      if (sv === 'hadir' || sv === 'h') h++;
+      else if (sv === 'izin' || sv === 'i') i++;
+      else if (sv === 'alpha' || sv === 'a') a++;
     });
     return { h, i, a, tot: h + i + a };
   };
@@ -6253,9 +6254,10 @@ function getBranchStatsForPeriod(b, docData, periodPrefix) {
     sessions = filtered.length;
     filtered.forEach(s => {
       Object.values(s.records || {}).forEach(st => {
-        if (st === 'H') h++;
-        else if (st === 'I') i++;
-        else if (st === 'A') a++;
+        const sv = (typeof st === 'string' ? st : (st && st.status) || '').toLowerCase();
+        if (sv === 'hadir' || sv === 'h') h++;
+        else if (sv === 'izin' || sv === 'i') i++;
+        else if (sv === 'alpha' || sv === 'a') a++;
       });
     });
   } else if (periodPrefix === todayISO().slice(0, 7)) {
