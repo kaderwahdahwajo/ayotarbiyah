@@ -6185,8 +6185,577 @@ async function syncBranchMurabbiFields(branchId, murabbiId, murabbiName) {
   }
 }
 
+let lkpmActiveTab = 'murabbi'; // 'murabbi' | 'beban' | 'sebaran' | 'mutasi'
+let lkpmPeriodMode = 'bulanan'; // 'bulanan' | 'tahunan'
+let lkpmPeriodMonth = todayISO().slice(0, 7);
+let lkpmPeriodYear = todayISO().slice(0, 4);
+let lkpmMutasiMode = 'all'; // 'all' | 'bulanan' | 'tahunan'
+let lkpmBranchCache = { key: '', loadedAt: 0, docs: {} };
+
+async function loadAllLkpmBranchDocs(force) {
+  const branches = branchRegistry.branches || [];
+  const key = branches.map(b => b.id).sort().join('|');
+  if (!force && lkpmBranchCache.key === key && Date.now() - lkpmBranchCache.loadedAt < 30000) {
+    return lkpmBranchCache.docs;
+  }
+  const docs = {};
+  if (firestoreDb) {
+    await Promise.all(branches.map(async b => {
+      try {
+        const snap = await firestoreDb.collection(FIREBASE_COLLECTION).doc(b.id).get();
+        if (snap.exists && snap.data()?.payload) {
+          docs[b.id] = JSON.parse(snap.data().payload);
+        }
+      } catch (e) {}
+    }));
+  }
+  lkpmBranchCache = { key, loadedAt: Date.now(), docs };
+  return docs;
+}
+
+function getLkpmPeriodPrefix() {
+  return lkpmPeriodMode === 'bulanan' ? lkpmPeriodMonth : lkpmPeriodYear;
+}
+
+function getLkpmPeriodLabel() {
+  const monthsID = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+  if (lkpmPeriodMode === 'bulanan') {
+    const mIdx = parseInt((lkpmPeriodMonth || '2026-01').slice(5, 7), 10) - 1;
+    return `Bulan ${monthsID[mIdx] || ''} ${(lkpmPeriodMonth || '').slice(0, 4)}`;
+  }
+  return `Tahun ${lkpmPeriodYear}`;
+}
+
+function getBranchStatsForPeriod(b, docData, periodPrefix) {
+  const sum = (branchRegistry.summaries && branchRegistry.summaries[b.id]) || {};
+  const memberCount = docData && Array.isArray(docData.members)
+    ? docData.members.filter(m => !m.status || m.status === 'aktif').length
+    : (sum.memberCount || 0);
+  const marhalah = (docData?.settings?.marhalah) || sum.marhalah || b.marhalah || '';
+  const dpc = (docData?.settings?.dpcKecamatan) || sum.dpcKecamatan || b.dpcKecamatan || '';
+  const kkiName = (docData?.settings?.kkiName) || sum.kkiName || b.name || b.id;
+
+  let sessions = 0, h = 0, i = 0, a = 0, lastDate = sum.lastAbsensiDate || '';
+  if (docData && Array.isArray(docData.tarbiyahSessions)) {
+    const allSorted = [...docData.tarbiyahSessions].sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+    if (allSorted[0]?.date) lastDate = allSorted[0].date;
+    const filtered = allSorted.filter(s => (s.date || '').startsWith(periodPrefix));
+    sessions = filtered.length;
+    filtered.forEach(s => {
+      Object.values(s.records || {}).forEach(st => {
+        if (st === 'H') h++;
+        else if (st === 'I') i++;
+        else if (st === 'A') a++;
+      });
+    });
+  } else if (periodPrefix === todayISO().slice(0, 7)) {
+    sessions = sum.sessionsThisMonth || 0;
+  }
+  const tot = h + i + a;
+  const pct = tot > 0 ? Math.round((h / tot) * 100) : null;
+  return { kkiName, marhalah, dpc, memberCount, sessions, h, i, a, tot, pct, lastDate };
+}
+
 function renderLkpmDashboard() {
   const root = document.getElementById('lkpm-content');
+  if (!root) return;
+  const tabs = [
+    { id: 'murabbi', label: 'Data Murabbi & KKI', icon: 'users-round' },
+    { id: 'beban', label: 'Beban & Performa', icon: 'bar-chart-3' },
+    { id: 'sebaran', label: 'Sebaran Marhalah & DPC', icon: 'map-pin' },
+    { id: 'mutasi', label: 'Mutasi & Berhenti', icon: 'user-minus' }
+  ];
+
+  root.innerHTML = `
+    <div class="space-y-4">
+      <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+        ${tabs.map(t => `
+          <button type="button" data-lkpm-tab="${t.id}" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${lkpmActiveTab === t.id ? 'bg-brand-800 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}">
+            <i data-lucide="${t.icon}" class="w-4 h-4"></i> ${t.label}
+          </button>
+        `).join('')}
+      </div>
+      <div id="lkpm-tab-body"></div>
+    </div>
+  `;
+
+  root.querySelectorAll('[data-lkpm-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      lkpmActiveTab = btn.dataset.lkpmTab;
+      renderLkpmDashboard();
+    });
+  });
+
+  const body = document.getElementById('lkpm-tab-body');
+  if (lkpmActiveTab === 'murabbi') renderLkpmMurabbiTab(body);
+  else if (lkpmActiveTab === 'beban') renderLkpmBebanTab(body);
+  else if (lkpmActiveTab === 'sebaran') renderLkpmSebaranTab(body);
+  else if (lkpmActiveTab === 'mutasi') renderLkpmMutasiTab(body);
+  if (window.lucide) lucide.createIcons();
+}
+
+function buildLkpmPeriodToolbarHtml(includeAll) {
+  return `
+    <div class="flex flex-wrap items-center gap-2">
+      <select id="lkpm-period-mode" class="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium outline-none focus:ring-2 focus:ring-brand-500">
+        ${includeAll ? `<option value="all" ${lkpmMutasiMode === 'all' ? 'selected' : ''}>Semua Waktu</option>` : ''}
+        <option value="bulanan" ${(includeAll ? lkpmMutasiMode : lkpmPeriodMode) === 'bulanan' ? 'selected' : ''}>Bulanan</option>
+        <option value="tahunan" ${(includeAll ? lkpmMutasiMode : lkpmPeriodMode) === 'tahunan' ? 'selected' : ''}>Tahunan</option>
+      </select>
+      <input id="lkpm-period-month" type="month" value="${escapeHtml(lkpmPeriodMonth)}" class="${(includeAll ? lkpmMutasiMode : lkpmPeriodMode) === 'bulanan' ? '' : 'hidden'} px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+      <input id="lkpm-period-year" type="number" min="2020" max="2040" value="${escapeHtml(lkpmPeriodYear)}" class="${(includeAll ? lkpmMutasiMode : lkpmPeriodMode) === 'tahunan' ? '' : 'hidden'} w-24 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+      <button id="btn-lkpm-refresh" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition">
+        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Muat Ulang
+      </button>
+    </div>
+  `;
+}
+
+async function renderLkpmBebanTab(host) {
+  host.innerHTML = `<div class="rounded-2xl bg-white border border-slate-200 p-8 text-center text-xs text-slate-500">Memuat data beban &amp; performa murabbi...</div>`;
+  const docs = await loadAllLkpmBranchDocs(false);
+  if (!document.getElementById('lkpm-tab-body') || lkpmActiveTab !== 'beban') return;
+
+  const murabbis = [...ensureMurabbiList()].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'id'));
+  const branches = (branchRegistry.branches || []).filter(b => b.active !== false);
+  const periodPrefix = getLkpmPeriodPrefix();
+  const periodLabel = getLkpmPeriodLabel();
+
+  const rows = murabbis.map(m => {
+    const owned = getBranchesForMurabbi(m).filter(b => b.active !== false);
+    const marhalahMap = {};
+    let totalMem = 0, totalSesi = 0, sumH = 0, sumTot = 0;
+    const inactiveKki = [];
+    owned.forEach(b => {
+      const st = getBranchStatsForPeriod(b, docs[b.id], periodPrefix);
+      totalMem += st.memberCount;
+      totalSesi += st.sessions;
+      sumH += st.h;
+      sumTot += st.tot;
+      const ml = st.marhalah || 'Belum Diisi';
+      marhalahMap[ml] = (marhalahMap[ml] || 0) + 1;
+      if (st.sessions === 0) {
+        inactiveKki.push({ name: st.kkiName, code: b.code || b.id, marhalah: st.marhalah || '-', lastDate: st.lastDate });
+      }
+    });
+    const marhalahText = Object.entries(marhalahMap).map(([k, v]) => `${k} (${v})`).join(', ') || '-';
+    const avgPct = sumTot > 0 ? Math.round((sumH / sumTot) * 100) : null;
+    return { m, kkiCount: owned.length, totalMem, marhalahText, totalSesi, avgPct, inactiveKki };
+  });
+
+  const inactiveAll = rows.filter(r => r.inactiveKki.length > 0);
+  const unassignedInactive = getUnassignedBranchesForLkpm().filter(b => b.active !== false).map(b => {
+    const st = getBranchStatsForPeriod(b, docs[b.id], periodPrefix);
+    return st.sessions === 0 ? { name: st.kkiName, code: b.code || b.id, marhalah: st.marhalah || '-', lastDate: st.lastDate } : null;
+  }).filter(Boolean);
+
+  const totalKkiInactive = inactiveAll.reduce((acc, r) => acc + r.inactiveKki.length, 0) + unassignedInactive.length;
+
+  host.innerHTML = `
+    <div class="space-y-4">
+      <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Beban Ampu &amp; Performa per Murabbi</h2>
+            <p class="text-xs text-slate-500">Periode aktif: <b>${escapeHtml(periodLabel)}</b> &bull; Jumlah KKI, sebaran marhalah, sesi berjalan, dan rata-rata % kehadiran.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            ${buildLkpmPeriodToolbarHtml(false)}
+            <button id="btn-lkpm-beban-pdf" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PDF</button>
+            <button id="btn-lkpm-beban-png" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PNG</button>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto rounded-xl border border-slate-200">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th class="px-3 py-2.5 text-center w-10">No</th>
+                <th class="px-3 py-2.5">Nama Murabbi</th>
+                <th class="px-3 py-2.5 text-center">Jml KKI</th>
+                <th class="px-3 py-2.5 text-center">Peserta</th>
+                <th class="px-3 py-2.5">Sebaran Marhalah</th>
+                <th class="px-3 py-2.5 text-center">Sesi</th>
+                <th class="px-3 py-2.5 text-center">% Hadir</th>
+                <th class="px-3 py-2.5 text-center">KKI Belum Absen</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${rows.length ? rows.map((r, idx) => `
+                <tr class="hover:bg-slate-50/70">
+                  <td class="px-3 py-2.5 text-center text-slate-400">${idx + 1}</td>
+                  <td class="px-3 py-2.5 font-semibold text-slate-900">${escapeHtml(r.m.name)}</td>
+                  <td class="px-3 py-2.5 text-center font-bold text-slate-800">${r.kkiCount}</td>
+                  <td class="px-3 py-2.5 text-center text-slate-700">${r.totalMem}</td>
+                  <td class="px-3 py-2.5 text-xs text-slate-600">${escapeHtml(r.marhalahText)}</td>
+                  <td class="px-3 py-2.5 text-center font-semibold text-slate-800">${r.totalSesi}</td>
+                  <td class="px-3 py-2.5 text-center font-bold ${r.avgPct === null ? 'text-slate-400' : (r.avgPct >= 75 ? 'text-emerald-700' : 'text-amber-700')}">${r.avgPct === null ? '-' : r.avgPct + '%'}</td>
+                  <td class="px-3 py-2.5 text-center font-bold ${r.inactiveKki.length ? 'text-rose-600' : 'text-emerald-600'}">${r.inactiveKki.length}</td>
+                </tr>
+              `).join('') : `<tr><td colspan="8" class="px-4 py-8 text-center text-xs text-slate-500">Belum ada data murabbi.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm sm:text-base font-bold text-slate-900">KKI Belum Aktif / Tertinggal (${totalKkiInactive})</h3>
+            <p class="text-xs text-slate-500">KKI aktif yang belum memiliki catatan absensi pada <b>${escapeHtml(periodLabel)}</b>, dikelompokkan per murabbi untuk memudahkan follow up.</p>
+          </div>
+          <button id="btn-lkpm-inactive-pdf" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">Unduh PDF</button>
+        </div>
+        ${totalKkiInactive ? `
+          <div class="space-y-2.5">
+            ${inactiveAll.map(r => `
+              <div class="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
+                <div class="text-xs font-bold text-rose-900 mb-1.5">${escapeHtml(r.m.name)} (${r.inactiveKki.length} KKI belum absen)</div>
+                <div class="flex flex-wrap gap-1.5">
+                  ${r.inactiveKki.map(k => `
+                    <span class="px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-[11px] text-slate-800">
+                      <b>${escapeHtml(k.name)}</b> <span class="text-slate-400">(${escapeHtml(k.marhalah)})</span>
+                      ${k.lastDate ? `<span class="text-[10px] text-slate-500">• Terakhir: ${formatDateID(k.lastDate)}</span>` : '<span class="text-[10px] text-rose-600">• Belum pernah absen</span>'}
+                    </span>
+                  `).join('')}
+                </div>
+              </div>
+            `).join('')}
+            ${unassignedInactive.length ? `
+              <div class="rounded-xl border border-amber-200 bg-amber-50/60 p-3">
+                <div class="text-xs font-bold text-amber-900 mb-1.5">Belum Terhubung ke Murabbi (${unassignedInactive.length} KKI)</div>
+                <div class="flex flex-wrap gap-1.5">
+                  ${unassignedInactive.map(k => `
+                    <span class="px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-[11px] text-slate-800">
+                      <b>${escapeHtml(k.name)}</b> <span class="text-slate-400">(${escapeHtml(k.marhalah)})</span>
+                    </span>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        ` : `<div class="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-xs font-medium text-emerald-800">Semua KKI aktif sudah memiliki catatan absensi pada ${escapeHtml(periodLabel)}.</div>`}
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons();
+
+  const bindPeriod = () => {
+    const mSel = document.getElementById('lkpm-period-mode');
+    const mInp = document.getElementById('lkpm-period-month');
+    const yInp = document.getElementById('lkpm-period-year');
+    if (mSel) mSel.addEventListener('change', () => { lkpmPeriodMode = mSel.value; renderLkpmBebanTab(host); });
+    if (mInp) mInp.addEventListener('change', () => { lkpmPeriodMonth = mInp.value || todayISO().slice(0, 7); renderLkpmBebanTab(host); });
+    if (yInp) yInp.addEventListener('change', () => { lkpmPeriodYear = String(yInp.value || todayISO().slice(0, 4)).slice(0, 4); renderLkpmBebanTab(host); });
+    const refBtn = document.getElementById('btn-lkpm-refresh');
+    if (refBtn) refBtn.addEventListener('click', async () => { await loadAllLkpmBranchDocs(true); renderLkpmBebanTab(host); });
+  };
+  bindPeriod();
+
+  const exportBeban = (fmt) => {
+    _exportFormat = fmt;
+    generateOfficialPDF({
+      title: 'REKAP BEBAN AMPU & PERFORMA MURABBI',
+      subtitle: `LKPM DPD Wahdah Islamiyah Wajo — ${periodLabel}`,
+      filename: `LKPM_Beban_Performa_Murabbi_${periodPrefix}.${fmt === 'png' ? 'png' : 'pdf'}`,
+      orientation: 'landscape',
+      kpis: [
+        { label: 'Total Murabbi', value: String(murabbis.length) },
+        { label: 'Total KKI Aktif', value: String(branches.length) },
+        { label: 'KKI Belum Absen', value: String(totalKkiInactive) }
+      ],
+      head: ['No', 'Nama Murabbi', 'Jml KKI', 'Peserta', 'Sebaran Marhalah', 'Sesi', '% Hadir', 'KKI Belum Absen'],
+      body: rows.map((r, i) => [i + 1, r.m.name, r.kkiCount, r.totalMem, r.marhalahText, r.totalSesi, r.avgPct === null ? '-' : r.avgPct + '%', r.inactiveKki.length])
+    });
+  };
+  document.getElementById('btn-lkpm-beban-pdf').addEventListener('click', () => exportBeban('pdf'));
+  document.getElementById('btn-lkpm-beban-png').addEventListener('click', () => exportBeban('png'));
+  document.getElementById('btn-lkpm-inactive-pdf').addEventListener('click', () => {
+    const body = [];
+    let no = 1;
+    inactiveAll.forEach(r => r.inactiveKki.forEach(k => body.push([no++, r.m.name, k.name, k.marhalah, k.lastDate ? formatDateID(k.lastDate) : 'Belum pernah'])));
+    unassignedInactive.forEach(k => body.push([no++, 'Belum Terhubung', k.name, k.marhalah, k.lastDate ? formatDateID(k.lastDate) : 'Belum pernah']));
+    _exportFormat = 'pdf';
+    generateOfficialPDF({
+      title: 'DAFTAR KKI BELUM AKTIF / TERTINGGAL',
+      subtitle: `LKPM DPD Wahdah Islamiyah Wajo — ${periodLabel}`,
+      filename: `LKPM_KKI_Belum_Aktif_${periodPrefix}.pdf`,
+      orientation: 'portrait',
+      head: ['No', 'Murabbi', 'Nama KKI', 'Marhalah', 'Absensi Terakhir'],
+      body: body.length ? body : [['-', '-', 'Semua KKI aktif sudah absen', '-', '-']]
+    });
+  });
+}
+
+async function renderLkpmSebaranTab(host) {
+  host.innerHTML = `<div class="rounded-2xl bg-white border border-slate-200 p-8 text-center text-xs text-slate-500">Memuat peta sebaran Marhalah &amp; DPC...</div>`;
+  const docs = await loadAllLkpmBranchDocs(false);
+  if (!document.getElementById('lkpm-tab-body') || lkpmActiveTab !== 'sebaran') return;
+
+  const branches = (branchRegistry.branches || []).filter(b => b.active !== false);
+  const periodPrefix = getLkpmPeriodPrefix();
+  const periodLabel = getLkpmPeriodLabel();
+
+  const buildGroup = (keys, getKey) => {
+    const map = {};
+    keys.forEach(k => { map[k] = { key: k, kki: 0, mem: 0, sesi: 0, h: 0, tot: 0 }; });
+    branches.forEach(b => {
+      const st = getBranchStatsForPeriod(b, docs[b.id], periodPrefix);
+      const k = getKey(st) || 'Belum Diisi';
+      if (!map[k]) map[k] = { key: k, kki: 0, mem: 0, sesi: 0, h: 0, tot: 0 };
+      map[k].kki++;
+      map[k].mem += st.memberCount;
+      map[k].sesi += st.sessions;
+      map[k].h += st.h;
+      map[k].tot += st.tot;
+    });
+    return Object.values(map).map(g => ({
+      ...g,
+      pct: g.tot > 0 ? Math.round((g.h / g.tot) * 100) : null
+    }));
+  };
+
+  const marhalahRows = buildGroup(MARHALAH_OPTIONS, st => st.marhalah);
+  const dpcRows = buildGroup(DPC_WAJO_OPTIONS, st => st.dpc);
+
+  const renderGroupTable = (title, colName, list) => `
+    <div class="space-y-2">
+      <h3 class="text-sm font-bold text-slate-900">${title}</h3>
+      <div class="overflow-x-auto rounded-xl border border-slate-200">
+        <table class="w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <th class="px-3.5 py-2.5">${colName}</th>
+              <th class="px-3.5 py-2.5 text-center">Jml KKI</th>
+              <th class="px-3.5 py-2.5 text-center">Peserta Aktif</th>
+              <th class="px-3.5 py-2.5 text-center">Sesi</th>
+              <th class="px-3.5 py-2.5 text-center">% Hadir</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${list.map(g => `
+              <tr class="hover:bg-slate-50/70">
+                <td class="px-3.5 py-2 font-semibold ${g.key === 'Belum Diisi' ? 'text-amber-700 italic' : 'text-slate-800'}">${escapeHtml(g.key)}</td>
+                <td class="px-3.5 py-2 text-center font-bold text-slate-800">${g.kki}</td>
+                <td class="px-3.5 py-2 text-center text-slate-700">${g.mem}</td>
+                <td class="px-3.5 py-2 text-center text-slate-700">${g.sesi}</td>
+                <td class="px-3.5 py-2 text-center font-bold ${g.pct === null ? 'text-slate-400' : (g.pct >= 75 ? 'text-emerald-700' : 'text-amber-700')}">${g.pct === null ? '-' : g.pct + '%'}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  host.innerHTML = `
+    <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm space-y-5">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">Peta Sebaran per Marhalah &amp; DPC Kecamatan</h2>
+          <p class="text-xs text-slate-500">Periode aktif: <b>${escapeHtml(periodLabel)}</b> &bull; Total ${branches.length} KKI aktif.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          ${buildLkpmPeriodToolbarHtml(false)}
+          <button id="btn-lkpm-sebaran-pdf" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PDF</button>
+          <button id="btn-lkpm-sebaran-png" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PNG</button>
+        </div>
+      </div>
+
+      ${renderGroupTable('Sebaran per Marhalah', 'Marhalah', marhalahRows)}
+      ${renderGroupTable('Sebaran per DPC Kecamatan (Kabupaten Wajo)', 'DPC Kecamatan', dpcRows)}
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons();
+
+  const mSel = document.getElementById('lkpm-period-mode');
+  const mInp = document.getElementById('lkpm-period-month');
+  const yInp = document.getElementById('lkpm-period-year');
+  if (mSel) mSel.addEventListener('change', () => { lkpmPeriodMode = mSel.value; renderLkpmSebaranTab(host); });
+  if (mInp) mInp.addEventListener('change', () => { lkpmPeriodMonth = mInp.value || todayISO().slice(0, 7); renderLkpmSebaranTab(host); });
+  if (yInp) yInp.addEventListener('change', () => { lkpmPeriodYear = String(yInp.value || todayISO().slice(0, 4)).slice(0, 4); renderLkpmSebaranTab(host); });
+  const refBtn = document.getElementById('btn-lkpm-refresh');
+  if (refBtn) refBtn.addEventListener('click', async () => { await loadAllLkpmBranchDocs(true); renderLkpmSebaranTab(host); });
+
+  const exportSebaran = (fmt) => {
+    const body = [];
+    marhalahRows.forEach(g => body.push(['Marhalah', g.key, g.kki, g.mem, g.sesi, g.pct === null ? '-' : g.pct + '%']));
+    dpcRows.forEach(g => body.push(['DPC Kecamatan', g.key, g.kki, g.mem, g.sesi, g.pct === null ? '-' : g.pct + '%']));
+    _exportFormat = fmt;
+    generateOfficialPDF({
+      title: 'PETA SEBARAN MARHALAH & DPC KECAMATAN',
+      subtitle: `LKPM DPD Wahdah Islamiyah Wajo — ${periodLabel}`,
+      filename: `LKPM_Sebaran_Marhalah_DPC_${periodPrefix}.${fmt === 'png' ? 'png' : 'pdf'}`,
+      orientation: 'portrait',
+      head: ['Kelompok', 'Nama', 'Jml KKI', 'Peserta Aktif', 'Sesi', '% Hadir'],
+      body
+    });
+  };
+  document.getElementById('btn-lkpm-sebaran-pdf').addEventListener('click', () => exportSebaran('pdf'));
+  document.getElementById('btn-lkpm-sebaran-png').addEventListener('click', () => exportSebaran('png'));
+}
+
+async function renderLkpmMutasiTab(host) {
+  host.innerHTML = `<div class="rounded-2xl bg-white border border-slate-200 p-8 text-center text-xs text-slate-500">Memuat ringkasan mutasi &amp; berhenti...</div>`;
+  const docs = await loadAllLkpmBranchDocs(false);
+  if (!document.getElementById('lkpm-tab-body') || lkpmActiveTab !== 'mutasi') return;
+
+  const branches = branchRegistry.branches || [];
+  const summaries = branchRegistry.summaries || {};
+  const prefix = lkpmMutasiMode === 'all' ? '' : (lkpmMutasiMode === 'bulanan' ? lkpmPeriodMonth : lkpmPeriodYear);
+  const periodLabel = lkpmMutasiMode === 'all' ? 'Semua Waktu' : (lkpmMutasiMode === 'bulanan' ? `Bulan ${lkpmPeriodMonth}` : `Tahun ${lkpmPeriodYear}`);
+
+  const events = [];
+  branches.forEach(b => {
+    const sum = summaries[b.id] || {};
+    const d = docs[b.id];
+    const kkiName = d?.settings?.kkiName || sum.kkiName || b.name || b.id;
+    const marhalah = d?.settings?.marhalah || sum.marhalah || b.marhalah || '-';
+    const murabbiName = d?.settings?.murabbiName || sum.murabbiName || b.murabbiName || 'Belum Terhubung';
+    const rawInactive = d && Array.isArray(d.members)
+      ? d.members.filter(m => m.status && m.status !== 'aktif')
+      : (sum.inactiveMembers || []);
+    rawInactive.forEach(m => {
+      const dt = m.exitDate || '';
+      if (prefix && !dt.startsWith(prefix)) return;
+      events.push({
+        name: m.name || '-',
+        status: m.status,
+        exitDate: dt,
+        exitNote: m.exitNote || '',
+        kkiName,
+        marhalah,
+        murabbiName
+      });
+    });
+  });
+
+  const pindahCount = events.filter(e => String(e.status).toLowerCase().includes('pindah')).length;
+  const berhentiCount = events.length - pindahCount;
+
+  const byMurabbi = {};
+  const byMarhalah = {};
+  events.forEach(ev => {
+    const isPindah = String(ev.status).toLowerCase().includes('pindah');
+    if (!byMurabbi[ev.murabbiName]) byMurabbi[ev.murabbiName] = { key: ev.murabbiName, pindah: 0, berhenti: 0 };
+    if (!byMarhalah[ev.marhalah]) byMarhalah[ev.marhalah] = { key: ev.marhalah, pindah: 0, berhenti: 0 };
+    if (isPindah) { byMurabbi[ev.murabbiName].pindah++; byMarhalah[ev.marhalah].pindah++; }
+    else { byMurabbi[ev.murabbiName].berhenti++; byMarhalah[ev.marhalah].berhenti++; }
+  });
+
+  const mrbRows = Object.values(byMurabbi).sort((a, b) => (b.pindah + b.berhenti) - (a.pindah + a.berhenti));
+  const marRows = Object.values(byMarhalah).sort((a, b) => (b.pindah + b.berhenti) - (a.pindah + a.berhenti));
+
+  host.innerHTML = `
+    <div class="space-y-4">
+      <div class="grid grid-cols-3 gap-3">
+        <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Total Tercatat</div>
+          <div class="text-2xl font-extrabold text-slate-900 mt-1">${events.length}</div>
+        </div>
+        <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Pindah KKI / Marhalah</div>
+          <div class="text-2xl font-extrabold text-amber-600 mt-1">${pindahCount}</div>
+        </div>
+        <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Berhenti Tarbiyah</div>
+          <div class="text-2xl font-extrabold text-rose-600 mt-1">${berhentiCount}</div>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Ringkasan Mutasi &amp; Berhenti</h2>
+            <p class="text-xs text-slate-500">Periode: <b>${escapeHtml(periodLabel)}</b> &bull; Rekap per murabbi, per marhalah, dan daftar rincian.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            ${buildLkpmPeriodToolbarHtml(true)}
+            <button id="btn-lkpm-mutasi-pdf" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PDF</button>
+            <button id="btn-lkpm-mutasi-png" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PNG</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="overflow-x-auto rounded-xl border border-slate-200">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead><tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase text-slate-500"><th class="px-3 py-2">Per Murabbi</th><th class="px-3 py-2 text-center">Pindah</th><th class="px-3 py-2 text-center">Berhenti</th></tr></thead>
+              <tbody class="divide-y divide-slate-100">
+                ${mrbRows.length ? mrbRows.map(r => `<tr><td class="px-3 py-2 font-medium text-slate-800">${escapeHtml(r.key)}</td><td class="px-3 py-2 text-center font-bold text-amber-600">${r.pindah}</td><td class="px-3 py-2 text-center font-bold text-rose-600">${r.berhenti}</td></tr>`).join('') : `<tr><td colspan="3" class="px-3 py-4 text-center text-slate-400">Belum ada data</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+          <div class="overflow-x-auto rounded-xl border border-slate-200">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead><tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase text-slate-500"><th class="px-3 py-2">Per Marhalah</th><th class="px-3 py-2 text-center">Pindah</th><th class="px-3 py-2 text-center">Berhenti</th></tr></thead>
+              <tbody class="divide-y divide-slate-100">
+                ${marRows.length ? marRows.map(r => `<tr><td class="px-3 py-2 font-medium text-slate-800">${escapeHtml(r.key)}</td><td class="px-3 py-2 text-center font-bold text-amber-600">${r.pindah}</td><td class="px-3 py-2 text-center font-bold text-rose-600">${r.berhenti}</td></tr>`).join('') : `<tr><td colspan="3" class="px-3 py-4 text-center text-slate-400">Belum ada data</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto rounded-xl border border-slate-200">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th class="px-3 py-2.5">Nama Anggota</th>
+                <th class="px-3 py-2.5">Status</th>
+                <th class="px-3 py-2.5">Tanggal</th>
+                <th class="px-3 py-2.5">KKI / Marhalah</th>
+                <th class="px-3 py-2.5">Murabbi</th>
+                <th class="px-3 py-2.5">Keterangan</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${events.length ? events.map(ev => `
+                <tr class="hover:bg-slate-50/70">
+                  <td class="px-3 py-2 font-semibold text-slate-900">${escapeHtml(ev.name)}</td>
+                  <td class="px-3 py-2">${escapeHtml(ev.status)}</td>
+                  <td class="px-3 py-2 whitespace-nowrap text-slate-600">${ev.exitDate ? formatDateID(ev.exitDate) : '-'}</td>
+                  <td class="px-3 py-2 text-slate-700">${escapeHtml(ev.kkiName)} <span class="text-[11px] text-slate-400">(${escapeHtml(ev.marhalah)})</span></td>
+                  <td class="px-3 py-2 text-slate-600">${escapeHtml(ev.murabbiName)}</td>
+                  <td class="px-3 py-2 text-slate-500 text-xs">${escapeHtml(ev.exitNote || '-')}</td>
+                </tr>
+              `).join('') : `<tr><td colspan="6" class="px-4 py-8 text-center text-xs text-slate-500">Tidak ada catatan mutasi atau berhenti pada periode ini.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons();
+
+  const mSel = document.getElementById('lkpm-period-mode');
+  const mInp = document.getElementById('lkpm-period-month');
+  const yInp = document.getElementById('lkpm-period-year');
+  if (mSel) mSel.addEventListener('change', () => { lkpmMutasiMode = mSel.value; renderLkpmMutasiTab(host); });
+  if (mInp) mInp.addEventListener('change', () => { lkpmPeriodMonth = mInp.value || todayISO().slice(0, 7); renderLkpmMutasiTab(host); });
+  if (yInp) yInp.addEventListener('change', () => { lkpmPeriodYear = String(yInp.value || todayISO().slice(0, 4)).slice(0, 4); renderLkpmMutasiTab(host); });
+  const refBtn = document.getElementById('btn-lkpm-refresh');
+  if (refBtn) refBtn.addEventListener('click', async () => { await loadAllLkpmBranchDocs(true); renderLkpmMutasiTab(host); });
+
+  const exportMutasi = (fmt) => {
+    _exportFormat = fmt;
+    generateOfficialPDF({
+      title: 'RINGKASAN MUTASI & BERHENTI ANGGOTA',
+      subtitle: `LKPM DPD Wahdah Islamiyah Wajo — ${periodLabel}`,
+      filename: `LKPM_Mutasi_Berhenti_${prefix || 'Semua'}.${fmt === 'png' ? 'png' : 'pdf'}`,
+      orientation: 'landscape',
+      kpis: [
+        { label: 'Total Tercatat', value: String(events.length) },
+        { label: 'Pindah KKI / Marhalah', value: String(pindahCount) },
+        { label: 'Berhenti Tarbiyah', value: String(berhentiCount) }
+      ],
+      head: ['Nama Anggota', 'Status', 'Tanggal', 'KKI / Marhalah', 'Murabbi', 'Keterangan'],
+      body: events.length ? events.map(ev => [ev.name, ev.status, ev.exitDate ? formatDateID(ev.exitDate) : '-', `${ev.kkiName} (${ev.marhalah})`, ev.murabbiName, ev.exitNote || '-']) : [['-', '-', '-', '-', '-', 'Tidak ada data']]
+    });
+  };
+  document.getElementById('btn-lkpm-mutasi-pdf').addEventListener('click', () => exportMutasi('pdf'));
+  document.getElementById('btn-lkpm-mutasi-png').addEventListener('click', () => exportMutasi('png'));
+}
+
+function renderLkpmMurabbiTab(root) {
   if (!root) return;
   const murabbis = ensureMurabbiList();
   const branches = branchRegistry.branches || [];
