@@ -436,9 +436,7 @@ let branchRegistry = (() => {
     superAdminPin: DEFAULT_SUPER_ADMIN_PIN,
     lkpmPin: DEFAULT_LKPM_PIN,
     murabbis: [],
-    branches: [
-      { id: DEFAULT_BRANCH_ID, name: 'Zaid bin Abdillah bin Umar bin Khattab II', code: DEFAULT_BRANCH_ID, active: true, createdAt: todayISO() }
-    ],
+    branches: [],
     summaries: {},
     updatedAt: 0
   };
@@ -719,9 +717,7 @@ function subscribeRegistry() {
       if (!Array.isArray(data.branches)) data.branches = branchRegistry.branches;
       if (!data.summaries || typeof data.summaries !== 'object') data.summaries = {};
       if (!data.superAdminPin) data.superAdminPin = DEFAULT_SUPER_ADMIN_PIN;
-      if (!data.branches.some(b => b.id === DEFAULT_BRANCH_ID)) {
-        data.branches.unshift({ id: DEFAULT_BRANCH_ID, name: 'Zaid bin Abdillah bin Umar bin Khattab II', code: DEFAULT_BRANCH_ID, active: true, createdAt: todayISO() });
-      }
+      // Tidak menambahkan ulang data_utama secara otomatis agar Restore JSON benar-benar bersih
       branchRegistry = data;
       saveRegistryLocal();
       renderLoginBranchOptions();
@@ -1237,7 +1233,7 @@ function getDefaultData() {
   const yr = new Date().getFullYear();
   return {
     settings: {
-      kkiName: 'Zaid bin Abdillah bin Umar bin Khattab II',
+      kkiName: '',
       dpcKecamatan: '',
       marhalah: '',
       murabbiName: '',
@@ -3587,7 +3583,7 @@ function renderPesertaTab(main) {
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label for="set-kki" class="block text-sm font-bold text-slate-800 mb-1.5">Nama KKI</label>
-            <input id="set-kki" type="text" value="${escapeHtml(db.settings.kkiName || '')}" placeholder="Contoh: Zaid bin Abdillah bin Umar bin Khattab II" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+            <input id="set-kki" type="text" value="${escapeHtml(db.settings.kkiName || '')}" placeholder="Contoh: Nama Halaqah / KKI" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" />
           </div>
           <div>
             <label for="set-marhalah" class="block text-sm font-bold text-slate-800 mb-1.5">Marhalah KKI</label>
