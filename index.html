@@ -365,6 +365,22 @@ function buildDpcOptionsHtml(selectedVal) {
   }
   return opts.join('');
 }
+const MARHALAH_OPTIONS = ["Ta'rif 1", "Ta'rif 2", "Takwin 1", "Takwin 2", "Tanfiz 1", "Tanfiz 2"];
+function buildMarhalahOptionsHtml(selectedVal) {
+  const opts = ['<option value="">— Pilih Marhalah —</option>'];
+  for (const m of MARHALAH_OPTIONS) {
+    const sel = selectedVal === m ? ' selected' : '';
+    opts.push(`<option value="${escapeHtml(m)}"${sel}>${escapeHtml(m)}</option>`);
+  }
+  return opts.join('');
+}
+const MEMBER_STATUS_LABELS = {
+  aktif: 'Aktif',
+  pindah: 'Pindah KKI / Marhalah',
+  berhenti: 'Berhenti Tarbiyah',
+  nonaktif: 'Nonaktif'
+};
+let saActiveTab = 'aktif';
 const FIREBASE_COLLECTION = 'halaqah_data';
 const DEFAULT_BRANCH_ID = 'data_utama';
 const REGISTRY_DOC_ID = 'daftar_cabang';
@@ -443,7 +459,8 @@ function ensureSixDigitBranchCodes(saveToCloud = false) {
 }
 
 function buildBranchSummary(branchDb) {
-  const activeMembers = (branchDb.members || []).filter(m => m.status !== 'nonaktif');
+  const activeMembers = (branchDb.members || []).filter(m => !m.status || m.status === 'aktif');
+  const inactiveMembers = (branchDb.members || []).filter(m => m.status && m.status !== 'aktif').map(m => ({ name: m.name || '', status: m.status, exitDate: m.exitDate || '', exitNote: m.exitNote || '' }));
   const sessions = [...(branchDb.tarbiyahSessions || [])].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const lastSession = sessions[0] || null;
   const now = new Date();
@@ -465,6 +482,7 @@ function buildBranchSummary(branchDb) {
   return {
     kkiName: branchDb.settings?.kkiName || '',
     dpcKecamatan: branchDb.settings?.dpcKecamatan || '',
+    marhalah: branchDb.settings?.marhalah || '',
     memberCount: activeMembers.length,
     lastAbsensiDate: lastSession ? lastSession.date : '',
     sessionsThisMonth: monthSessions.length,
@@ -477,6 +495,7 @@ function buildBranchSummary(branchDb) {
     sekretarisName: branchDb.settings?.sekretarisName || '',
     bendaharaName: branchDb.settings?.bendaharaName || '',
     memberNames: activeMembers.map(m => m.name),
+    inactiveMembers,
     updatedAt: Date.now()
   };
 }
@@ -658,6 +677,7 @@ function subscribeActiveBranch() {
         if (parsed && parsed.settings && Array.isArray(parsed.members)) {
           if (typeof parsed.settings.kkiName !== 'string') parsed.settings.kkiName = '';
           if (typeof parsed.settings.dpcKecamatan !== 'string') parsed.settings.dpcKecamatan = '';
+          if (typeof parsed.settings.marhalah !== 'string') parsed.settings.marhalah = '';
           if (typeof parsed.settings.naqibName !== 'string') parsed.settings.naqibName = '';
           if (typeof parsed.settings.sekretarisName !== 'string') parsed.settings.sekretarisName = '';
           if (typeof parsed.settings.bendaharaName !== 'string') parsed.settings.bendaharaName = '';
@@ -1009,7 +1029,7 @@ function generateOfficialPDF({
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.3);
   doc.setTextColor(230, 247, 249);
-  doc.text(`${db.settings.dpcKecamatan ? db.settings.dpcKecamatan + '  •  ' : ''}Murabbi: ${db.settings.murabbiName || '-'}`, textX, 22.8);
+  doc.text(`${db.settings.marhalah ? db.settings.marhalah + '  •  ' : ''}${db.settings.dpcKecamatan ? db.settings.dpcKecamatan + '  •  ' : ''}Murabbi: ${db.settings.murabbiName || '-'}`, textX, 22.8);
   doc.text(`Dicetak: ${formatDateID(todayISO())}`, pageW - margin, 22.8, { align: 'right' });
 
   // Report Title
@@ -1148,6 +1168,7 @@ function getDefaultData() {
     settings: {
       kkiName: 'Zaid bin Abdillah bin Umar bin Khattab II',
       dpcKecamatan: '',
+      marhalah: '',
       murabbiName: '',
       naqibName: '',
       sekretarisName: '',
@@ -1180,6 +1201,7 @@ function loadData() {
     if (!parsed || !parsed.settings || !Array.isArray(parsed.members)) return getDefaultData();
     if (typeof parsed.settings.kkiName !== 'string') parsed.settings.kkiName = '';
     if (typeof parsed.settings.dpcKecamatan !== 'string') parsed.settings.dpcKecamatan = '';
+    if (typeof parsed.settings.marhalah !== 'string') parsed.settings.marhalah = '';
     if (typeof parsed.settings.naqibName !== 'string') parsed.settings.naqibName = '';
     if (typeof parsed.settings.sekretarisName !== 'string') parsed.settings.sekretarisName = '';
     if (typeof parsed.settings.bendaharaName !== 'string') parsed.settings.bendaharaName = '';
@@ -1241,7 +1263,7 @@ let ui = {
 };
 
 function getActiveMembers() {
-  return db.members.filter(m => m.status !== 'nonaktif');
+  return db.members.filter(m => (!m.status || m.status === 'aktif'));
 }
 
 function ensureYearGSD(year) {
@@ -1563,7 +1585,11 @@ function renderShell() {
     ? 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-600/30 border border-amber-400/50 text-amber-100'
     : 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-800 border border-emerald-600/60 text-emerald-100';
 
-  const tabs = currentRole === 'bendahara' ? BENDAHARA_TABS : OPERATIONAL_TABS;
+  const tabs = currentRole === 'bendahara'
+    ? BENDAHARA_TABS
+    : (currentRole === 'naqib'
+        ? [...OPERATIONAL_TABS, { id: 'naqib_mutasi', label: 'Mutasi Anggota', icon: 'user-minus' }]
+        : OPERATIONAL_TABS);
   const nav = document.getElementById('nav-tabs');
   nav.innerHTML = tabs.map(t => {
     const active = t.id === activeTab;
@@ -1601,6 +1627,9 @@ function renderMainContent() {
   if (currentRole !== 'bendahara' && activeTab.startsWith('bendahara_')) {
     activeTab = 'absensi';
   }
+  if (currentRole !== 'naqib' && activeTab === 'naqib_mutasi') {
+    activeTab = 'absensi';
+  }
 
   switch (activeTab) {
     case 'absensi': renderAbsensiTab(main); break;
@@ -1610,6 +1639,7 @@ function renderMainContent() {
     case 'maharat': renderMaharatTab(main); break;
     case 'rekapan': renderRekapanTab(main); break;
     case 'peserta': renderPesertaTab(main); break;
+    case 'naqib_mutasi': renderNaqibMutasiTab(main); break;
     case 'bendahara_kas': renderBendaharaKasTab(main); break;
     case 'bendahara_infaq': renderBendaharaInfaqTab(main); break;
     case 'bendahara_pengaturan': renderBendaharaPengaturanTab(main); break;
@@ -3428,10 +3458,16 @@ function renderPesertaTab(main) {
 
       <!-- IDENTITAS HALAQAH (NAMA KKI, MURABBI & PENGURUS) -->
       <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label for="set-kki" class="block text-sm font-bold text-slate-800 mb-1.5">Nama KKI</label>
             <input id="set-kki" type="text" value="${escapeHtml(db.settings.kkiName || '')}" placeholder="Contoh: Zaid bin Abdillah bin Umar bin Khattab II" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+          </div>
+          <div>
+            <label for="set-marhalah" class="block text-sm font-bold text-slate-800 mb-1.5">Marhalah KKI</label>
+            <select id="set-marhalah" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-brand-500">
+              ${buildMarhalahOptionsHtml(db.settings.marhalah || '')}
+            </select>
           </div>
           <div>
             <label for="set-dpc" class="block text-sm font-bold text-slate-800 mb-1.5">Lokasi Kecamatan (DPC)</label>
@@ -3515,6 +3551,7 @@ function renderPesertaTab(main) {
   document.getElementById('btn-save-murabbi').addEventListener('click', () => {
     db.settings.kkiName = document.getElementById('set-kki').value.trim();
     db.settings.dpcKecamatan = document.getElementById('set-dpc').value;
+    db.settings.marhalah = document.getElementById('set-marhalah').value;
     db.settings.murabbiName = document.getElementById('set-murabbi').value.trim();
     db.settings.naqibName = document.getElementById('set-naqib').value.trim();
     db.settings.sekretarisName = document.getElementById('set-sekretaris').value.trim();
@@ -3557,7 +3594,7 @@ function renderPesertaTab(main) {
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1">Status</label>
             <select id="em-status" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm outline-none">
-              <option value="aktif" ${m.status !== 'nonaktif' ? 'selected' : ''}>Aktif</option>
+              <option value="aktif" ${(!m.status || m.status === 'aktif') ? 'selected' : ''}>Aktif</option>
               <option value="nonaktif" ${m.status === 'nonaktif' ? 'selected' : ''}>Nonaktif</option>
             </select>
           </div>
@@ -4223,6 +4260,135 @@ function getBranchActivityStatus(lastDateISO) {
   return { key: 'inactive', label: 'Tidak Aktif', badge: 'bg-rose-50 text-rose-700 border-rose-200', days: diffDays };
 }
 
+function renderNaqibMutasiTab(main) {
+  const activeList = (db.members || []).filter(m => !m.status || m.status === 'aktif');
+  const inactiveList = (db.members || []).filter(m => m.status && m.status !== 'aktif');
+  const statusBadge = (st) => {
+    if (st === 'pindah') return 'bg-sky-50 text-sky-800 border-sky-200';
+    if (st === 'berhenti') return 'bg-rose-50 text-rose-700 border-rose-200';
+    return 'bg-slate-100 text-slate-600 border-slate-200';
+  };
+  main.innerHTML = `
+    <div class="space-y-5">
+      <div>
+        <h2 class="text-lg sm:text-xl font-bold text-slate-900">Mutasi &amp; Status Anggota (Khusus Naqib)</h2>
+        <p class="text-xs sm:text-sm text-slate-500">Catat anggota yang berhenti tarbiyah atau pindah KKI/marhalah. Riwayat absensi, hafalan, dan infaq masa lalu tetap tersimpan utuh.</p>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+          <h3 class="text-sm font-bold text-slate-800">Anggota Aktif (${activeList.length} orang)</h3>
+          ${db.settings.marhalah ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand-50 text-brand-800 border border-brand-200">${escapeHtml(db.settings.marhalah)}</span>` : ''}
+        </div>
+        <div class="divide-y divide-slate-100">
+          ${activeList.length ? activeList.map((m, idx) => `
+            <div class="px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70">
+              <div class="min-w-0">
+                <div class="text-sm font-semibold text-slate-900 truncate">${idx + 1}. ${escapeHtml(m.name)}</div>
+                ${m.phone ? `<div class="text-xs text-slate-500">${escapeHtml(m.phone)}</div>` : ''}
+              </div>
+              <button type="button" data-mut-id="${escapeHtml(m.id)}" class="btn-naqib-mutasi shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold">
+                <i data-lucide="user-minus" class="w-3.5 h-3.5"></i> Ubah Status
+              </button>
+            </div>
+          `).join('') : '<div class="px-5 py-8 text-center text-xs text-slate-500">Tidak ada anggota aktif.</div>'}
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-slate-100">
+          <h3 class="text-sm font-bold text-slate-800">Riwayat Anggota Nonaktif / Mutasi (${inactiveList.length} orang)</h3>
+        </div>
+        <div class="overflow-x-auto table-scroll">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th class="px-4 py-2.5">Nama</th>
+                <th class="px-3 py-2.5">Status</th>
+                <th class="px-3 py-2.5">Tanggal</th>
+                <th class="px-3 py-2.5">Keterangan / Tujuan</th>
+                <th class="px-4 py-2.5 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${inactiveList.length ? inactiveList.map(m => `
+                <tr>
+                  <td class="px-4 py-2.5 font-semibold text-slate-800">${escapeHtml(m.name)}</td>
+                  <td class="px-3 py-2.5 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-[11px] font-semibold border ${statusBadge(m.status)}">${escapeHtml(MEMBER_STATUS_LABELS[m.status] || m.status)}</span></td>
+                  <td class="px-3 py-2.5 whitespace-nowrap text-slate-600">${m.exitDate ? formatDateID(m.exitDate) : '-'}</td>
+                  <td class="px-3 py-2.5 text-slate-600">${escapeHtml(m.exitNote || '-')}</td>
+                  <td class="px-4 py-2.5 text-right">
+                    <button type="button" data-restore-id="${escapeHtml(m.id)}" class="btn-naqib-restore text-xs font-semibold text-brand-700 hover:underline">Aktifkan Lagi</button>
+                  </td>
+                </tr>
+              `).join('') : '<tr><td colspan="5" class="px-4 py-8 text-center text-xs text-slate-500">Belum ada anggota yang berhenti atau pindah.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons();
+
+  main.querySelectorAll('.btn-naqib-mutasi').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = (db.members || []).find(x => x.id === btn.dataset.mutId);
+      if (!m) return;
+      openModal(`
+        <form id="naqib-mutasi-form" class="p-6 space-y-4">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">Ubah Status Anggota</h3>
+            <p class="text-xs text-slate-500 mt-0.5">${escapeHtml(m.name)}</p>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Status Baru</label>
+            <select id="nm-status" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-brand-500">
+              <option value="pindah">Pindah KKI / Marhalah</option>
+              <option value="berhenti">Berhenti Tarbiyah</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Tanggal Efektif</label>
+            <input id="nm-date" type="date" value="${todayISO()}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" required />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Keterangan / KKI Tujuan (opsional)</label>
+            <input id="nm-note" type="text" placeholder="Mis. Pindah ke Ta'rif 2 / alasan berhenti" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+          </div>
+          <p class="text-[11px] text-slate-500">Anggota akan disembunyikan dari form absensi baru dan otomatis tercatat pada arsip Super Admin. Riwayat lama tetap aman.</p>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium">Batal</button>
+            <button type="submit" class="px-4 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-sm font-semibold">Simpan Status</button>
+          </div>
+        </form>
+      `);
+      document.getElementById('naqib-mutasi-form').addEventListener('submit', e => {
+        e.preventDefault();
+        m.status = document.getElementById('nm-status').value;
+        m.exitDate = document.getElementById('nm-date').value || todayISO();
+        m.exitNote = document.getElementById('nm-note').value.trim();
+        saveData();
+        closeModal();
+        renderNaqibMutasiTab(main);
+        showToast(`Status "${m.name}" diubah menjadi ${MEMBER_STATUS_LABELS[m.status]}.`);
+      });
+    });
+  });
+
+  main.querySelectorAll('.btn-naqib-restore').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = (db.members || []).find(x => x.id === btn.dataset.restoreId);
+      if (!m) return;
+      m.status = 'aktif';
+      m.exitDate = '';
+      m.exitNote = '';
+      saveData();
+      renderNaqibMutasiTab(main);
+      showToast(`"${m.name}" diaktifkan kembali.`);
+    });
+  });
+}
+
 function renderSuperAdminDashboard() {
   ensureSixDigitBranchCodes(true);
   const container = document.getElementById('super-admin-content');
@@ -4241,6 +4407,30 @@ function renderSuperAdminDashboard() {
     }
     return { b, sum, st };
   });
+
+  const activeRows = rows.filter(r => r.b.active !== false);
+  const archivedRows = rows.filter(r => r.b.active === false);
+  const allInactiveMembers = [];
+  rows.forEach(({ b, sum }) => {
+    const list = Array.isArray(sum.inactiveMembers) ? sum.inactiveMembers : [];
+    list.forEach(m => {
+      allInactiveMembers.push({
+        branchId: b.id,
+        branchName: sum.kkiName || b.name || b.id,
+        branchCode: b.code || b.id,
+        marhalah: sum.marhalah || '-',
+        dpc: sum.dpcKecamatan || '-',
+        name: m.name || '-',
+        status: m.status || 'nonaktif',
+        exitDate: m.exitDate || '',
+        exitNote: m.exitNote || ''
+      });
+    });
+  });
+
+  const saTabBtnCls = (id) => saActiveTab === id
+    ? 'bg-brand-700 text-white shadow-sm'
+    : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50';
 
   container.innerHTML = `
     <div class="space-y-5">
@@ -4268,8 +4458,8 @@ function renderSuperAdminDashboard() {
       <!-- KPI -->
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-          <div class="text-xs font-medium text-slate-500">Total Cabang</div>
-          <div class="text-2xl font-bold text-slate-900 mt-1">${branches.length}</div>
+          <div class="text-xs font-medium text-slate-500">KKI Aktif</div>
+          <div class="text-2xl font-bold text-slate-900 mt-1">${activeRows.length}</div>
         </div>
         <div class="bg-emerald-50/70 rounded-2xl border border-emerald-200 p-4 shadow-xs">
           <div class="text-xs font-medium text-emerald-700">Aktif (&le;10 hari)</div>
@@ -4285,8 +4475,21 @@ function renderSuperAdminDashboard() {
         </div>
       </div>
 
-      <!-- TABLE -->
-      <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      <!-- SUPER ADMIN TABS -->
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" data-sa-tab="aktif" class="sa-tab-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${saTabBtnCls('aktif')}">
+          <i data-lucide="activity" class="w-4 h-4"></i> KKI Aktif (${activeRows.length})
+        </button>
+        <button type="button" data-sa-tab="arsip_kki" class="sa-tab-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${saTabBtnCls('arsip_kki')}">
+          <i data-lucide="archive" class="w-4 h-4"></i> Arsip KKI Nonaktif (${archivedRows.length})
+        </button>
+        <button type="button" data-sa-tab="arsip_anggota" class="sa-tab-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${saTabBtnCls('arsip_anggota')}">
+          <i data-lucide="user-x" class="w-4 h-4"></i> Arsip Anggota Nonaktif (${allInactiveMembers.length})
+        </button>
+      </div>
+
+      <!-- TAB 1: KKI AKTIF -->
+      <div class="${saActiveTab === 'aktif' ? '' : 'hidden'} bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div class="overflow-x-auto table-scroll">
           <table class="w-full text-left border-collapse text-xs sm:text-sm">
             <thead>
@@ -4303,11 +4506,11 @@ function renderSuperAdminDashboard() {
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
-              ${rows.map(({ b, sum, st }) => `
+              ${activeRows.length ? activeRows.map(({ b, sum, st }) => `
                 <tr class="hover:bg-slate-50/70 ${b.active === false ? 'opacity-60' : ''}">
                   <td class="px-4 py-3">
                     <div class="font-semibold text-slate-900">${escapeHtml(sum.kkiName || b.name || b.id)}</div>
-                    <div class="text-[11px] text-slate-500">Kode: <code class="bg-slate-100 px-1.5 py-0.5 rounded">${escapeHtml(b.code || b.id)}</code>${sum.dpcKecamatan ? ' &bull; <span class="text-brand-700 font-semibold">' + escapeHtml(sum.dpcKecamatan) + '</span>' : ''}${sum.murabbiName ? ' &bull; Murabbi: ' + escapeHtml(sum.murabbiName) : ''}${b.active === false ? ' &bull; <span class="text-rose-600 font-semibold">Nonaktif</span>' : ''}</div>
+                    <div class="text-[11px] text-slate-500">Kode: <code class="bg-slate-100 px-1.5 py-0.5 rounded">${escapeHtml(b.code || b.id)}</code>${sum.marhalah ? ' &bull; <span class="text-amber-700 font-semibold">' + escapeHtml(sum.marhalah) + '</span>' : ''}${sum.dpcKecamatan ? ' &bull; <span class="text-brand-700 font-semibold">' + escapeHtml(sum.dpcKecamatan) + '</span>' : ''}${sum.murabbiName ? ' &bull; Murabbi: ' + escapeHtml(sum.murabbiName) : ''}${b.active === false ? ' &bull; <span class="text-rose-600 font-semibold">Nonaktif</span>' : ''}</div>
                     ${sum.lastTadarrusText ? `<div class="text-[11px] text-emerald-700 mt-0.5">Tadarrus: ${escapeHtml(sum.lastTadarrusText)}</div>` : ''}
                   </td>
                   <td class="px-3 py-3 text-center whitespace-nowrap">
@@ -4325,10 +4528,96 @@ function renderSuperAdminDashboard() {
                     <button type="button" data-sa-remind="${escapeHtml(b.id)}" title="Salin Pengingat WA" class="sa-remind-btn p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50"><i data-lucide="message-circle" class="w-4 h-4"></i></button>
                     <button type="button" data-sa-newcode="${escapeHtml(b.id)}" title="Acak Ulang Kode 6 Angka" class="sa-newcode-btn p-1.5 rounded-lg text-slate-500 hover:text-brand-700 hover:bg-brand-50"><i data-lucide="shuffle" class="w-4 h-4"></i></button>
                     <button type="button" data-sa-resetpin="${escapeHtml(b.id)}" title="Reset / Atur PIN Awal" class="sa-resetpin-btn p-1.5 rounded-lg text-slate-500 hover:text-amber-700 hover:bg-amber-50"><i data-lucide="key-round" class="w-4 h-4"></i></button>
-                    ${b.id !== DEFAULT_BRANCH_ID ? `<button type="button" data-sa-toggle="${escapeHtml(b.id)}" title="${b.active === false ? 'Aktifkan Cabang' : 'Nonaktifkan Cabang'}" class="sa-toggle-btn p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50"><i data-lucide="${b.active === false ? 'check-circle-2' : 'ban'}" class="w-4 h-4"></i></button>` : ''}
+                    ${b.id !== DEFAULT_BRANCH_ID ? `<button type="button" data-sa-toggle="${escapeHtml(b.id)}" title="Arsipkan Permanen" class="sa-toggle-btn p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50"><i data-lucide="archive" class="w-4 h-4"></i></button>` : ''}
                   </td>
                 </tr>
-              `).join('')}
+              `).join('') : '<tr><td colspan="9" class="px-4 py-8 text-center text-xs text-slate-500">Belum ada KKI aktif.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 2: ARSIP KKI NONAKTIF (PERMANEN) -->
+      <div class="${saActiveTab === 'arsip_kki' ? '' : 'hidden'} bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-slate-900">Arsip Permanen — KKI Nonaktif</h3>
+            <p class="text-[11px] text-slate-500">KKI yang telah diarsipkan tidak dapat dibuka atau digunakan login kembali, namun seluruh riwayat tetap dapat dilihat dan diunduh.</p>
+          </div>
+        </div>
+        <div class="overflow-x-auto table-scroll">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th class="px-4 py-3">Cabang Halaqah (Arsip)</th>
+                <th class="px-3 py-3">Marhalah &amp; DPC</th>
+                <th class="px-3 py-3 text-center">Tanggal Diarsipkan</th>
+                <th class="px-3 py-3 text-center">Absensi Terakhir</th>
+                <th class="px-4 py-3 text-right">Riwayat &amp; Laporan</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${archivedRows.length ? archivedRows.map(({ b, sum }) => `
+                <tr class="hover:bg-slate-50/70">
+                  <td class="px-4 py-3">
+                    <div class="font-semibold text-slate-900">${escapeHtml(sum.kkiName || b.name || b.id)}</div>
+                    <div class="text-[11px] text-slate-500">Kode lama: <code class="bg-slate-100 px-1.5 py-0.5 rounded">${escapeHtml(b.code || b.id)}</code>${sum.murabbiName ? ' &bull; Murabbi: ' + escapeHtml(sum.murabbiName) : ''}</div>
+                  </td>
+                  <td class="px-3 py-3 text-slate-700">${escapeHtml(sum.marhalah || '-')}<br><span class="text-[11px] text-slate-500">${escapeHtml(sum.dpcKecamatan || '-')}</span></td>
+                  <td class="px-3 py-3 text-center whitespace-nowrap text-slate-700">${b.archivedAt ? formatDateID(b.archivedAt) : '-'}</td>
+                  <td class="px-3 py-3 text-center whitespace-nowrap text-slate-700">${sum.lastAbsensiDate ? formatDateID(sum.lastAbsensiDate) : 'Belum ada'}</td>
+                  <td class="px-4 py-3 text-right whitespace-nowrap">
+                    <button type="button" data-sa-archive-view="${escapeHtml(b.id)}" class="sa-archive-view-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-50 hover:bg-brand-100 border border-brand-200 text-brand-800 text-xs font-semibold">
+                      <i data-lucide="file-text" class="w-3.5 h-3.5"></i> Riwayat &amp; PDF/PNG
+                    </button>
+                  </td>
+                </tr>
+              `).join('') : '<tr><td colspan="5" class="px-4 py-10 text-center text-xs text-slate-500">Belum ada KKI yang diarsipkan permanen.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 3: ARSIP ANGGOTA NONAKTIF & MUTASI -->
+      <div class="${saActiveTab === 'arsip_anggota' ? '' : 'hidden'} bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-slate-900">Arsip Anggota Nonaktif &amp; Mutasi (Lintas KKI)</h3>
+            <p class="text-[11px] text-slate-500">Rekap seluruh anggota berstatus Pindah KKI/Marhalah atau Berhenti Tarbiyah dari semua cabang.</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="btn-sa-transfer-member" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold">
+              <i data-lucide="arrow-right-left" class="w-3.5 h-3.5"></i> Pindahkan Anggota
+            </button>
+            <button id="btn-sa-inactive-pdf" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold">
+              <i data-lucide="file-text" class="w-3.5 h-3.5"></i> PDF
+            </button>
+            <button id="btn-sa-inactive-png" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+              <i data-lucide="image" class="w-3.5 h-3.5"></i> PNG
+            </button>
+          </div>
+        </div>
+        <div class="overflow-x-auto table-scroll">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th class="px-4 py-3">Nama Anggota</th>
+                <th class="px-3 py-3">Asal KKI &amp; Marhalah</th>
+                <th class="px-3 py-3 text-center">Status</th>
+                <th class="px-3 py-3 text-center">Tanggal</th>
+                <th class="px-4 py-3">Keterangan / Tujuan</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${allInactiveMembers.length ? allInactiveMembers.map(m => `
+                <tr class="hover:bg-slate-50/70">
+                  <td class="px-4 py-3 font-semibold text-slate-900">${escapeHtml(m.name)}</td>
+                  <td class="px-3 py-3 text-slate-700">${escapeHtml(m.branchName)}<br><span class="text-[11px] text-slate-500">${escapeHtml(m.marhalah)} &bull; ${escapeHtml(m.dpc)}</span></td>
+                  <td class="px-3 py-3 text-center whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-[11px] font-semibold border ${m.status === 'pindah' ? 'bg-sky-50 text-sky-800 border-sky-200' : 'bg-rose-50 text-rose-700 border-rose-200'}">${escapeHtml(MEMBER_STATUS_LABELS[m.status] || m.status)}</span></td>
+                  <td class="px-3 py-3 text-center whitespace-nowrap text-slate-700">${m.exitDate ? formatDateID(m.exitDate) : '-'}</td>
+                  <td class="px-4 py-3 text-slate-600">${escapeHtml(m.exitNote || '-')}</td>
+                </tr>
+              `).join('') : '<tr><td colspan="5" class="px-4 py-10 text-center text-xs text-slate-500">Belum ada anggota berstatus berhenti atau pindah.</td></tr>'}
             </tbody>
           </table>
         </div>
@@ -4680,7 +4969,7 @@ function renderSuperAdminDashboard() {
   document.getElementById('btn-sa-pdf').addEventListener('click', () => {
     const body = rows.map(({ b, sum, st }, idx) => [
       idx + 1,
-      `${sum.kkiName || b.name || b.id}${sum.dpcKecamatan ? '\n' + sum.dpcKecamatan : ''}\n(Kode: ${b.code || b.id})`,
+      `${sum.kkiName || b.name || b.id}${sum.marhalah ? ' — ' + sum.marhalah : ''}${sum.dpcKecamatan ? '\n' + sum.dpcKecamatan : ''}\n(Kode: ${b.code || b.id})`,
       st.label,
       String(sum.memberCount ?? 0),
       sum.lastAbsensiDate ? formatDateID(sum.lastAbsensiDate) : 'Belum ada',
@@ -4766,11 +5055,19 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
           <label class="block text-xs font-semibold text-slate-600 mb-1">Nama KKI / Halaqah <span class="font-normal text-slate-400">(opsional — bisa diisi cabang)</span></label>
           <input id="sab-name" type="text" placeholder="Kosongkan jika ingin diisi oleh cabang saat login" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" />
         </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">Lokasi Kecamatan (DPC)</label>
-          <select id="sab-dpc" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-brand-500">
-            ${buildDpcOptionsHtml('')}
-          </select>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Marhalah KKI</label>
+            <select id="sab-marhalah" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-brand-500">
+              ${buildMarhalahOptionsHtml('')}
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Lokasi Kecamatan (DPC)</label>
+            <select id="sab-dpc" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-brand-500">
+              ${buildDpcOptionsHtml('')}
+            </select>
+          </div>
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1">Kode KKI (6 Angka Acak)</label>
@@ -4847,6 +5144,7 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
       const newDb = getDefaultData();
       newDb.settings.kkiName = name;
       newDb.settings.dpcKecamatan = document.getElementById('sab-dpc').value;
+      newDb.settings.marhalah = document.getElementById('sab-marhalah').value;
       newDb.settings.pins = { naqib: pinN, sekretaris: pinS, bendahara: pinB };
       const newMeta = { id: code, name: displayName, code, active: true, createdAt: todayISO() };
       const newSummary = buildBranchSummary(newDb);
@@ -4974,6 +5272,7 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
 
       const kkiTitle = sum.kkiName || b?.name || bId;
       const memberNames = Array.isArray(sum.memberNames) ? sum.memberNames : [];
+      const marhalah = sum.marhalah || '-';
       const dpc = sum.dpcKecamatan || '-';
       const murabbi = sum.murabbiName || '-';
       const naqib = sum.naqibName || '-';
@@ -4985,7 +5284,7 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
           <div class="flex items-start justify-between gap-3">
             <div>
               <h3 class="text-base font-bold text-slate-900">Profil Halaqah — ${escapeHtml(kkiTitle)}</h3>
-              <p class="text-xs text-slate-500">Kode cabang: <code class="bg-slate-100 px-1.5 py-0.5 rounded">${escapeHtml(b?.code || bId)}</code>${dpc !== '-' ? ` &bull; <span class="font-semibold text-brand-700">${escapeHtml(dpc)}</span>` : ''}</p>
+              <p class="text-xs text-slate-500">Kode cabang: <code class="bg-slate-100 px-1.5 py-0.5 rounded">${escapeHtml(b?.code || bId)}</code>${marhalah !== '-' ? ` &bull; <span class="font-semibold text-amber-700">${escapeHtml(marhalah)}</span>` : ''}${dpc !== '-' ? ` &bull; <span class="font-semibold text-brand-700">${escapeHtml(dpc)}</span>` : ''}</p>
             </div>
             <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
@@ -5042,7 +5341,7 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
         generateOfficialPDF({
           filename: `Profil_Halaqah_${slug}_${todayISO()}.pdf`,
           title: `Profil Halaqah — ${kkiTitle}`,
-          subtitle: `Kode Cabang: ${b?.code || bId}${dpc !== '-' ? '  •  ' + dpc : ''}  •  Dicetak ${formatDateID(todayISO())}`,
+          subtitle: `Kode Cabang: ${b?.code || bId}${marhalah !== '-' ? '  •  ' + marhalah : ''}${dpc !== '-' ? '  •  ' + dpc : ''}  •  Dicetak ${formatDateID(todayISO())}`,
           orientation: 'portrait',
           kpis: [
             { label: 'Murabbi', value: murabbi, color: [8, 113, 126] },
@@ -5136,21 +5435,230 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
     });
   });
 
-  // Aktif / Nonaktif cabang
+  // Switch Super Admin Tab
+  container.querySelectorAll('.sa-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      saActiveTab = btn.dataset.saTab;
+      renderSuperAdminDashboard();
+    });
+  });
+
+  // Arsipkan Permanen KKI (tidak bisa dibuka/login lagi)
   container.querySelectorAll('.sa-toggle-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const bId = btn.dataset.saToggle;
       const b = branches.find(x => x.id === bId);
       if (!b || !firestoreDb) return;
-      b.active = b.active === false ? true : false;
-      branchRegistry.updatedAt = Date.now();
-      saveRegistryLocal();
-      firestoreDb.collection(FIREBASE_COLLECTION).doc(REGISTRY_DOC_ID).set({ branches: branchRegistry.branches, updatedAt: branchRegistry.updatedAt }, { merge: true }).then(() => {
-        renderSuperAdminDashboard();
-        showToast(`Cabang "${b.name}" ${b.active ? 'diaktifkan' : 'dinonaktifkan'}.`);
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <h3 class="text-base font-bold text-slate-900">Arsipkan KKI Permanen?</h3>
+              <p class="text-xs text-slate-500 mt-0.5">${escapeHtml(b.name || b.id)}</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+          <div class="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-900 leading-relaxed">
+            <strong>Perhatian:</strong> Setelah diarsipkan permanen, KKI ini <strong>tidak dapat dibuka atau digunakan login kembali</strong>. Seluruh riwayat anggota dan absensinya tetap tersimpan aman di tab <strong>Arsip KKI Nonaktif</strong> dan dapat diunduh sebagai PDF/PNG kapan saja.
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700">Batal</button>
+            <button id="btn-sa-confirm-archive" type="button" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold">Ya, Arsipkan Permanen</button>
+          </div>
+        </div>
+      `);
+      document.getElementById('btn-sa-confirm-archive').addEventListener('click', () => {
+        b.active = false;
+        b.archivedAt = todayISO();
+        branchRegistry.updatedAt = Date.now();
+        saveRegistryLocal();
+        firestoreDb.collection(FIREBASE_COLLECTION).doc(REGISTRY_DOC_ID).set({ branches: branchRegistry.branches, updatedAt: branchRegistry.updatedAt }, { merge: true }).then(() => {
+          closeModal();
+          saActiveTab = 'arsip_kki';
+          renderSuperAdminDashboard();
+          showToast(`KKI "${b.name || b.id}" dipindahkan ke Arsip Permanen.`);
+        });
       });
     });
   });
+
+  // Lihat Riwayat Lengkap & Unduh PDF/PNG untuk KKI yang sudah diarsipkan
+  container.querySelectorAll('.sa-archive-view-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const bId = btn.dataset.saArchiveView;
+      const b = branches.find(x => x.id === bId);
+      if (!b || !firestoreDb) return;
+      let targetDb = null;
+      try {
+        const snap = await firestoreDb.collection(FIREBASE_COLLECTION).doc(bId).get();
+        if (snap.exists && snap.data()?.payload) targetDb = JSON.parse(snap.data().payload);
+      } catch (e) {}
+      if (!targetDb) { showToast('Gagal memuat riwayat arsip KKI.', 'error'); return; }
+      const title = targetDb.settings?.kkiName || b.name || bId;
+      const marh = targetDb.settings?.marhalah || '-';
+      const dpc = targetDb.settings?.dpcKecamatan || '-';
+      const sessions = [...(targetDb.tarbiyahSessions || [])].sort((a, z) => (z.date || '').localeCompare(a.date || ''));
+      const members = targetDb.members || [];
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 uppercase">Arsip Permanen</span>
+              <h3 class="text-base font-bold text-slate-900 mt-1">${escapeHtml(title)}</h3>
+              <p class="text-xs text-slate-500">${escapeHtml(marh)} &bull; ${escapeHtml(dpc)} &bull; Murabbi: ${escapeHtml(targetDb.settings?.murabbiName || '-')}</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-center text-xs">
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200"><div class="text-slate-500">Total Anggota</div><div class="text-lg font-bold text-slate-900">${members.length}</div></div>
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200"><div class="text-slate-500">Total Sesi</div><div class="text-lg font-bold text-slate-900">${sessions.length}</div></div>
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200"><div class="text-slate-500">Diarsipkan</div><div class="text-xs font-bold text-slate-900 mt-1">${b.archivedAt ? formatDateID(b.archivedAt) : '-'}</div></div>
+          </div>
+          <div class="max-h-48 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100 text-xs">
+            ${members.length ? members.map((m, i) => `<div class="px-3 py-2 flex items-center justify-between"><span>${i + 1}. <strong>${escapeHtml(m.name)}</strong></span><span class="text-[11px] text-slate-500">${escapeHtml(MEMBER_STATUS_LABELS[m.status || 'aktif'] || m.status)}${m.exitNote ? ' — ' + escapeHtml(m.exitNote) : ''}</span></div>`).join('') : '<div class="px-3 py-5 text-center text-slate-400">Tidak ada data anggota.</div>'}
+          </div>
+          <div class="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+            <button id="btn-arch-pdf" type="button" class="px-3.5 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold">Unduh PDF Arsip</button>
+            <button id="btn-arch-png" type="button" class="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-semibold">Unduh PNG Arsip</button>
+          </div>
+        </div>
+      `);
+      const exportArch = (fmt) => {
+        const slug = String(title).replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 36) || bId;
+        const body = members.length
+          ? members.map((m, i) => [i + 1, m.name, MEMBER_STATUS_LABELS[m.status || 'aktif'] || m.status, m.exitDate ? formatDateID(m.exitDate) : '-', m.exitNote || '-'])
+          : [['-', 'Tidak ada anggota tercatat', '-', '-', '-']];
+        _exportFormat = fmt;
+        generateOfficialPDF({
+          filename: `Arsip_KKI_${slug}_${todayISO()}.pdf`,
+          title: `Arsip Permanen KKI — ${title}`,
+          subtitle: `${marh}  •  ${dpc}  •  Diarsipkan: ${b.archivedAt ? formatDateID(b.archivedAt) : '-'}`,
+          orientation: 'portrait',
+          kpis: [
+            { label: 'Murabbi', value: targetDb.settings?.murabbiName || '-', color: [8, 113, 126] },
+            { label: 'Total Anggota', value: String(members.length), color: [15, 23, 42] },
+            { label: 'Total Sesi Absensi', value: String(sessions.length), color: [15, 23, 42] }
+          ],
+          head: ['No', 'Nama Anggota', 'Status Terakhir', 'Tanggal', 'Keterangan / Tujuan'],
+          body
+        });
+      };
+      document.getElementById('btn-arch-pdf').addEventListener('click', () => exportArch('pdf'));
+      document.getElementById('btn-arch-png').addEventListener('click', () => exportArch('png'));
+    });
+  });
+
+  // Ekspor PDF/PNG Arsip Anggota Nonaktif & Mutasi
+  const exportInactiveMembers = (fmt) => {
+    const body = allInactiveMembers.length
+      ? allInactiveMembers.map((m, i) => [i + 1, m.name, `${m.branchName}\n${m.marhalah} (${m.dpc})`, MEMBER_STATUS_LABELS[m.status] || m.status, m.exitDate ? formatDateID(m.exitDate) : '-', m.exitNote || '-'])
+      : [['-', 'Belum ada anggota berhenti atau pindah', '-', '-', '-', '-']];
+    _exportFormat = fmt;
+    generateOfficialPDF({
+      filename: `Arsip_Anggota_Nonaktif_Mutasi_${todayISO()}.pdf`,
+      title: 'Rekap Anggota Nonaktif & Mutasi Lintas KKI',
+      subtitle: `Dicetak ${formatDateID(todayISO())}`,
+      orientation: 'landscape',
+      kpis: [
+        { label: 'Total Tercatat', value: String(allInactiveMembers.length), color: [15, 23, 42] },
+        { label: 'Pindah KKI', value: String(allInactiveMembers.filter(x => x.status === 'pindah').length), color: [2, 132, 199] },
+        { label: 'Berhenti', value: String(allInactiveMembers.filter(x => x.status === 'berhenti').length), color: [225, 29, 72] }
+      ],
+      head: ['No', 'Nama Anggota', 'Asal KKI & Marhalah', 'Status', 'Tanggal', 'Keterangan / Tujuan'],
+      body
+    });
+  };
+  const btnInPdf = document.getElementById('btn-sa-inactive-pdf');
+  const btnInPng = document.getElementById('btn-sa-inactive-png');
+  if (btnInPdf) btnInPdf.addEventListener('click', () => exportInactiveMembers('pdf'));
+  if (btnInPng) btnInPng.addEventListener('click', () => exportInactiveMembers('png'));
+
+  // Pindahkan Anggota Antar KKI (Super Admin)
+  const btnTransfer = document.getElementById('btn-sa-transfer-member');
+  if (btnTransfer) {
+    btnTransfer.addEventListener('click', () => {
+      if (activeRows.length < 2) { showToast('Minimal perlu 2 KKI aktif untuk memindahkan anggota.', 'warning'); return; }
+      const bOpts = activeRows.map(r => `<option value="${escapeHtml(r.b.id)}">${escapeHtml(r.sum.kkiName || r.b.name || r.b.id)} (${escapeHtml(r.sum.marhalah || '-')})</option>`).join('');
+      openModal(`
+        <form id="sa-transfer-form" class="p-6 space-y-4">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <h3 class="text-base font-bold text-slate-900">Pindahkan Anggota Antar KKI</h3>
+              <p class="text-xs text-slate-500">Anggota otomatis tercatat <strong>Pindah</strong> di KKI asal dan <strong>Aktif</strong> di KKI tujuan.</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">KKI Asal</label>
+            <select id="tr-src" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">${bOpts}</select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Anggota Aktif</label>
+            <select id="tr-mem" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"><option value="">Pilih anggota...</option></select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">KKI Tujuan</label>
+            <select id="tr-dst" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">${bOpts}</select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Catatan (opsional)</label>
+            <input id="tr-note" type="text" placeholder="Mis. Naik ke marhalah Takwin 1" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm" />
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold">Batal</button>
+            <button type="submit" class="px-4 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold">Pindahkan Sekarang</button>
+          </div>
+        </form>
+      `);
+      const srcEl = document.getElementById('tr-src');
+      const memEl = document.getElementById('tr-mem');
+      const loadSrcMembers = () => {
+        const row = activeRows.find(r => r.b.id === srcEl.value);
+        const names = (row && Array.isArray(row.sum.memberNames)) ? row.sum.memberNames : [];
+        memEl.innerHTML = names.length
+          ? names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('')
+          : '<option value="">Tidak ada anggota aktif</option>';
+      };
+      loadSrcMembers();
+      srcEl.addEventListener('change', loadSrcMembers);
+      document.getElementById('sa-transfer-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const srcId = srcEl.value;
+        const dstId = document.getElementById('tr-dst').value;
+        const memName = memEl.value;
+        const note = document.getElementById('tr-note').value.trim();
+        if (!memName || !srcId || !dstId || srcId === dstId) {
+          showToast('Pilih KKI asal, anggota, dan KKI tujuan yang berbeda.', 'warning');
+          return;
+        }
+        try {
+          const [sSnap, dSnap] = await Promise.all([
+            firestoreDb.collection(FIREBASE_COLLECTION).doc(srcId).get(),
+            firestoreDb.collection(FIREBASE_COLLECTION).doc(dstId).get()
+          ]);
+          const sDb = JSON.parse(sSnap.data().payload);
+          const dDb = JSON.parse(dSnap.data().payload);
+          const mObj = (sDb.members || []).find(x => x.name === memName && (!x.status || x.status === 'aktif'));
+          if (!mObj) { showToast('Anggota tidak ditemukan di KKI asal.', 'error'); return; }
+          const dstTitle = dDb.settings?.kkiName || dstId;
+          mObj.status = 'pindah';
+          mObj.exitDate = todayISO();
+          mObj.exitNote = `Pindah ke ${dstTitle}${note ? ' — ' + note : ''}`;
+          dDb.members.push({ id: uid('m'), name: mObj.name, phone: mObj.phone || '', status: 'aktif' });
+          const now = Date.now();
+          await Promise.all([
+            firestoreDb.collection(FIREBASE_COLLECTION).doc(srcId).set({ payload: JSON.stringify(sDb), updatedAt: now }, { merge: true }),
+            firestoreDb.collection(FIREBASE_COLLECTION).doc(dstId).set({ payload: JSON.stringify(dDb), updatedAt: now }, { merge: true })
+          ]);
+          closeModal();
+          await syncAllSummaries(false);
+          showToast(`"${memName}" berhasil dipindahkan ke ${dstTitle}.`);
+        } catch (err) {
+          showToast('Gagal memindahkan anggota.', 'error');
+        }
+      });
+    });
+  }
 
   // Ubah PIN Super Admin
   document.getElementById('sa-change-pin-form').addEventListener('submit', e => {
