@@ -4642,6 +4642,9 @@ function renderSuperAdminDashboard() {
         <button type="button" data-sa-tab="rekap_terpadu" class="sa-tab-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${saTabBtnCls('rekap_terpadu')}">
           <i data-lucide="bar-chart-3" class="w-4 h-4"></i> Rekap Terpadu
         </button>
+        <button type="button" data-sa-tab="poin" class="sa-tab-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition ${saTabBtnCls('poin')}">
+          <i data-lucide="trophy" class="w-4 h-4"></i> Peringkat Poin
+        </button>
       </div>
 
       <!-- TAB 1: KKI AKTIF -->
@@ -4830,6 +4833,9 @@ function renderSuperAdminDashboard() {
           Pilih cakupan KKI dan periode lalu klik <strong>Tampilkan Rekap</strong> untuk melihat ringkasan data.
         </div>
       </div>
+
+      <!-- TAB 5: PERINGKAT POIN KKI -->
+      <div id="sa-poin-container" class="${saActiveTab === 'poin' ? '' : 'hidden'} space-y-4"></div>
 
       <!-- ADMIN SECURITY & CENTRALIZED BACKUP -->
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -5664,6 +5670,10 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
       renderSuperAdminDashboard();
     });
   });
+  if (saActiveTab === 'poin') {
+    const _poinHost = document.getElementById('sa-poin-container');
+    if (_poinHost) renderSaPoinTab(_poinHost);
+  }
 
   // Arsipkan Permanen KKI (tidak bisa dibuka/login lagi)
   container.querySelectorAll('.sa-toggle-btn').forEach(btn => {
@@ -6263,7 +6273,8 @@ function renderLkpmDashboard() {
     { id: 'murabbi', label: 'Data Murabbi & KKI', icon: 'users-round' },
     { id: 'beban', label: 'Beban & Performa', icon: 'bar-chart-3' },
     { id: 'sebaran', label: 'Sebaran Marhalah & DPC', icon: 'map-pin' },
-    { id: 'mutasi', label: 'Mutasi & Berhenti', icon: 'user-minus' }
+    { id: 'mutasi', label: 'Mutasi & Berhenti', icon: 'user-minus' },
+    { id: 'poin', label: 'Peringkat Poin', icon: 'trophy' }
   ];
 
   root.innerHTML = `
@@ -6291,6 +6302,7 @@ function renderLkpmDashboard() {
   else if (lkpmActiveTab === 'beban') renderLkpmBebanTab(body);
   else if (lkpmActiveTab === 'sebaran') renderLkpmSebaranTab(body);
   else if (lkpmActiveTab === 'mutasi') renderLkpmMutasiTab(body);
+  else if (lkpmActiveTab === 'poin') renderLkpmPoinTab(body);
   if (window.lucide) lucide.createIcons();
 }
 
@@ -7192,6 +7204,383 @@ function renderLkpmMurabbiTab(root) {
       showToast('PIN Panel LKPM WI Wajo berhasil diperbarui.');
     });
   });
+}
+
+
+// =========================================================
+// SISTEM POIN KEAKTIFAN ADMINISTRASI (45 / 25 / 30 = 100)
+// Dipakai bersama oleh Panel Kaderisasi WI Wajo & Panel LKPM WI Wajo
+// =========================================================
+let saPoinPeriodMode = 'bulanan'; // 'bulanan' | 'tahunan'
+let saPoinMonth = todayISO().slice(0, 7);
+let saPoinYear = todayISO().slice(0, 4);
+let lkpmPoinPeriodMode = 'bulanan'; // 'bulanan' | 'tahunan'
+let lkpmPoinMonth = todayISO().slice(0, 7);
+let lkpmPoinYear = todayISO().slice(0, 4);
+
+function round1(val) {
+  return Math.round(val * 10) / 10;
+}
+
+function getScorePredicate(score) {
+  if (score >= 85) return { label: 'Sangat Rajin', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' };
+  if (score >= 65) return { label: 'Rajin', cls: 'bg-brand-50 text-brand-800 border-brand-200' };
+  if (score >= 40) return { label: 'Cukup', cls: 'bg-amber-50 text-amber-800 border-amber-200' };
+  return { label: 'Perlu Pendampingan', cls: 'bg-rose-50 text-rose-800 border-rose-200' };
+}
+
+function calcKkiMonthlyScore(docData, monthPrefix) {
+  if (!docData) return { sesi: 0, tad: 0, hafUnik: 0, activeMem: 0, pAbsen: 0, pTad: 0, pHaf: 0, total: 0 };
+  const activeMembers = (docData.members || []).filter(m => !m.status || m.status === 'aktif');
+  const activeIds = new Set(activeMembers.map(m => m.id));
+  const activeCount = activeMembers.length;
+
+  const sessList = (docData.tarbiyahSessions || []).filter(s => (s.date || '').startsWith(monthPrefix));
+  const sesiCount = sessList.length;
+  const tadCount = sessList.filter(s => s.tadarrus && (Number(s.tadarrus.startSurah || s.tadarrus.surah) > 0)).length;
+
+  const hafList = (docData.hafalanRecords || []).filter(h => (h.date || '').startsWith(monthPrefix));
+  const hafSet = new Set();
+  hafList.forEach(h => {
+    if (!h.memberId) return;
+    if (activeIds.size === 0 || activeIds.has(h.memberId)) hafSet.add(h.memberId);
+  });
+
+  const pAbsen = Math.min(sesiCount, 4) / 4 * 45;
+  const pTad = Math.min(tadCount, 4) / 4 * 25;
+  const pHaf = activeCount > 0 ? Math.min(hafSet.size / activeCount, 1) * 30 : 0;
+  const total = pAbsen + pTad + pHaf;
+  return {
+    sesi: sesiCount,
+    tad: tadCount,
+    hafUnik: hafSet.size,
+    activeMem: activeCount,
+    pAbsen: round1(pAbsen),
+    pTad: round1(pTad),
+    pHaf: round1(pHaf),
+    total: round1(total)
+  };
+}
+
+function calcKkiPeriodScore(docData, mode, monthStr, yearStr) {
+  if (mode === 'bulanan') return calcKkiMonthlyScore(docData, monthStr);
+  const yr = String(yearStr || todayISO().slice(0, 4)).slice(0, 4);
+  const now = todayISO();
+  const maxMonth = yr === now.slice(0, 4) ? Math.max(1, parseInt(now.slice(5, 7), 10)) : 12;
+  let sumA = 0, sumT = 0, sumH = 0, sumTot = 0, totSesi = 0, totTad = 0;
+  for (let m = 1; m <= maxMonth; m++) {
+    const mp = `${yr}-${String(m).padStart(2, '0')}`;
+    const sc = calcKkiMonthlyScore(docData, mp);
+    sumA += sc.pAbsen;
+    sumT += sc.pTad;
+    sumH += sc.pHaf;
+    sumTot += sc.total;
+    totSesi += sc.sesi;
+    totTad += sc.tad;
+  }
+  const activeMem = docData ? (docData.members || []).filter(x => !x.status || x.status === 'aktif').length : 0;
+  return {
+    sesi: totSesi,
+    tad: totTad,
+    hafUnik: 0,
+    activeMem,
+    pAbsen: round1(sumA / maxMonth),
+    pTad: round1(sumT / maxMonth),
+    pHaf: round1(sumH / maxMonth),
+    total: round1(sumTot / maxMonth),
+    monthsCount: maxMonth
+  };
+}
+
+function formatPoinPeriodLabel(mode, monthStr, yearStr) {
+  const monthsID = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+  if (mode === 'bulanan') {
+    const idx = parseInt((monthStr || '2026-01').slice(5, 7), 10) - 1;
+    return `Bulan ${monthsID[idx] || ''} ${(monthStr || '').slice(0, 4)}`;
+  }
+  const yr = String(yearStr || todayISO().slice(0, 4)).slice(0, 4);
+  const now = todayISO();
+  const maxM = yr === now.slice(0, 4) ? Math.max(1, parseInt(now.slice(5, 7), 10)) : 12;
+  return `Tahun ${yr} (rata-rata ${maxM} bulan berjalan)`;
+}
+
+async function renderSaPoinTab(host) {
+  host.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">Menghitung peringkat poin KKI...</div>`;
+  const docs = await loadAllLkpmBranchDocs(false);
+  if (!document.getElementById('sa-poin-container') || saActiveTab !== 'poin') return;
+
+  const branches = (branchRegistry.branches || []).filter(b => b.active !== false);
+  const summaries = branchRegistry.summaries || {};
+  const periodLabel = formatPoinPeriodLabel(saPoinPeriodMode, saPoinMonth, saPoinYear);
+  const periodCode = saPoinPeriodMode === 'bulanan' ? saPoinMonth : saPoinYear;
+
+  const rows = branches.map(b => {
+    const d = docs[b.id] || null;
+    const sum = summaries[b.id] || {};
+    const sc = calcKkiPeriodScore(d, saPoinPeriodMode, saPoinMonth, saPoinYear);
+    return {
+      kkiName: d?.settings?.kkiName || sum.kkiName || b.name || b.id,
+      code: b.code || b.id,
+      marhalah: d?.settings?.marhalah || sum.marhalah || b.marhalah || '',
+      dpc: d?.settings?.dpcKecamatan || sum.dpcKecamatan || b.dpcKecamatan || '',
+      murabbi: d?.settings?.murabbiName || sum.murabbiName || b.murabbiName || '-',
+      ...sc,
+      pred: getScorePredicate(sc.total)
+    };
+  }).sort((a, b) => b.total - a.total || b.pAbsen - a.pAbsen || a.kkiName.localeCompare(b.kkiName, 'id'));
+
+  const avgAll = rows.length ? round1(rows.reduce((a, r) => a + r.total, 0) / rows.length) : 0;
+  const sangatRajinCount = rows.filter(r => r.total >= 85).length;
+
+  host.innerHTML = `
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+            <i data-lucide="trophy" class="w-4 h-4 text-amber-500"></i> Peringkat Poin Keaktifan KKI
+          </h3>
+          <p class="text-xs text-slate-500 mt-0.5">Periode: <b>${escapeHtml(periodLabel)}</b> &bull; Bobot: <b>Absensi 45</b> (target 4 sesi/bln) + <b>Tadarrus 25</b> + <b>Hafalan 30</b> (rasio peserta unik).</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="sa-poin-mode" class="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium outline-none focus:ring-2 focus:ring-brand-500">
+            <option value="bulanan" ${saPoinPeriodMode === 'bulanan' ? 'selected' : ''}>Bulanan</option>
+            <option value="tahunan" ${saPoinPeriodMode === 'tahunan' ? 'selected' : ''}>Tahunan</option>
+          </select>
+          <input id="sa-poin-month" type="month" value="${escapeHtml(saPoinMonth)}" class="${saPoinPeriodMode === 'bulanan' ? '' : 'hidden'} px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+          <input id="sa-poin-year" type="number" min="2020" max="2040" value="${escapeHtml(saPoinYear)}" class="${saPoinPeriodMode === 'tahunan' ? '' : 'hidden'} w-24 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+          <button id="btn-sa-poin-refresh" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold">Muat Ulang</button>
+          <button id="btn-sa-poin-pdf" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PDF</button>
+          <button id="btn-sa-poin-png" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PNG</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+          <div class="text-[11px] text-slate-500 font-medium">KKI Dinilai</div>
+          <div class="text-lg font-bold text-slate-900">${rows.length}</div>
+        </div>
+        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+          <div class="text-[11px] text-slate-500 font-medium">Rata-rata Poin</div>
+          <div class="text-lg font-bold text-brand-800">${avgAll} / 100</div>
+        </div>
+        <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
+          <div class="text-[11px] text-emerald-700 font-medium">Sangat Rajin (≥85)</div>
+          <div class="text-lg font-bold text-emerald-800">${sangatRajinCount}</div>
+        </div>
+        <div class="rounded-xl bg-amber-50 border border-amber-200 p-3">
+          <div class="text-[11px] text-amber-800 font-medium">Peringkat #1</div>
+          <div class="text-xs font-bold text-slate-900 truncate mt-1">${rows[0] ? escapeHtml(rows[0].kkiName) : '-'}</div>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto rounded-xl border border-slate-200">
+        <table class="w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <th class="px-3 py-2.5 text-center w-12">#</th>
+              <th class="px-3 py-2.5">KKI / Halaqah</th>
+              <th class="px-3 py-2.5">Murabbi</th>
+              <th class="px-3 py-2.5 text-center">Absensi<br><span class="font-normal text-[10px]">(maks 45)</span></th>
+              <th class="px-3 py-2.5 text-center">Tadarrus<br><span class="font-normal text-[10px]">(maks 25)</span></th>
+              <th class="px-3 py-2.5 text-center">Hafalan<br><span class="font-normal text-[10px]">(maks 30)</span></th>
+              <th class="px-3 py-2.5 text-center">Total<br><span class="font-normal text-[10px]">(100)</span></th>
+              <th class="px-3 py-2.5 text-center">Predikat</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${rows.length ? rows.map((r, idx) => `
+              <tr class="hover:bg-slate-50/70">
+                <td class="px-3 py-2.5 text-center font-bold ${idx < 3 ? 'text-amber-600' : 'text-slate-400'}">${idx + 1}</td>
+                <td class="px-3 py-2.5">
+                  <div class="font-semibold text-slate-900">${escapeHtml(r.kkiName)}</div>
+                  <div class="text-[11px] text-slate-500">${escapeHtml(r.marhalah || '-')}${r.dpc ? ' • ' + escapeHtml(r.dpc) : ''} • <span class="font-mono">${escapeHtml(r.code)}</span></div>
+                </td>
+                <td class="px-3 py-2.5 text-slate-700 text-xs">${escapeHtml(r.murabbi)}</td>
+                <td class="px-3 py-2.5 text-center text-slate-700">${r.pAbsen}</td>
+                <td class="px-3 py-2.5 text-center text-slate-700">${r.pTad}</td>
+                <td class="px-3 py-2.5 text-center text-slate-700">${r.pHaf}</td>
+                <td class="px-3 py-2.5 text-center font-extrabold text-brand-900">${r.total}</td>
+                <td class="px-3 py-2.5 text-center"><span class="inline-block px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${r.pred.cls}">${r.pred.label}</span></td>
+              </tr>
+            `).join('') : `<tr><td colspan="8" class="px-4 py-8 text-center text-xs text-slate-500">Belum ada KKI aktif untuk dinilai.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons();
+
+  const mSel = document.getElementById('sa-poin-mode');
+  const mInp = document.getElementById('sa-poin-month');
+  const yInp = document.getElementById('sa-poin-year');
+  if (mSel) mSel.addEventListener('change', () => { saPoinPeriodMode = mSel.value; renderSaPoinTab(host); });
+  if (mInp) mInp.addEventListener('change', () => { saPoinMonth = mInp.value || todayISO().slice(0, 7); renderSaPoinTab(host); });
+  if (yInp) yInp.addEventListener('change', () => { saPoinYear = String(yInp.value || todayISO().slice(0, 4)).slice(0, 4); renderSaPoinTab(host); });
+  const refBtn = document.getElementById('btn-sa-poin-refresh');
+  if (refBtn) refBtn.addEventListener('click', async () => { await loadAllLkpmBranchDocs(true); renderSaPoinTab(host); });
+
+  const exportSaPoin = (fmt) => {
+    _exportFormat = fmt;
+    generateOfficialPDF({
+      title: 'PERINGKAT POIN KEAKTIFAN ADMINISTRASI KKI',
+      subtitle: `Dept. Kaderisasi DPD Wahdah Islamiyah Wajo — ${periodLabel} (Absensi 45 + Tadarrus 25 + Hafalan 30)`,
+      filename: `Peringkat_Poin_KKI_${periodCode}.${fmt === 'png' ? 'png' : 'pdf'}`,
+      orientation: 'landscape',
+      kpis: [
+        { label: 'KKI Dinilai', value: String(rows.length) },
+        { label: 'Rata-rata Poin', value: `${avgAll} / 100` },
+        { label: 'Sangat Rajin (≥85)', value: String(sangatRajinCount) }
+      ],
+      head: ['#', 'KKI / Halaqah', 'Murabbi', 'Absensi (/45)', 'Tadarrus (/25)', 'Hafalan (/30)', 'Total (/100)', 'Predikat'],
+      body: rows.map((r, i) => [i + 1, `${r.kkiName}${r.marhalah ? ' (' + r.marhalah + ')' : ''}`, r.murabbi, r.pAbsen, r.pTad, r.pHaf, r.total, r.pred.label])
+    });
+  };
+  document.getElementById('btn-sa-poin-pdf').addEventListener('click', () => exportSaPoin('pdf'));
+  document.getElementById('btn-sa-poin-png').addEventListener('click', () => exportSaPoin('png'));
+}
+
+async function renderLkpmPoinTab(host) {
+  host.innerHTML = `<div class="rounded-2xl bg-white border border-slate-200 p-8 text-center text-xs text-slate-500">Menghitung peringkat poin murabbi...</div>`;
+  const docs = await loadAllLkpmBranchDocs(false);
+  if (!document.getElementById('lkpm-tab-body') || lkpmActiveTab !== 'poin') return;
+
+  const murabbis = ensureMurabbiList();
+  const periodLabel = formatPoinPeriodLabel(lkpmPoinPeriodMode, lkpmPoinMonth, lkpmPoinYear);
+  const periodCode = lkpmPoinPeriodMode === 'bulanan' ? lkpmPoinMonth : lkpmPoinYear;
+
+  const rows = murabbis.map(m => {
+    const owned = getBranchesForMurabbi(m).filter(b => b.active !== false);
+    if (!owned.length) {
+      return { name: m.name, dpc: m.dpcKecamatan || '', kkiCount: 0, pAbsen: 0, pTad: 0, pHaf: 0, total: 0, pred: getScorePredicate(0) };
+    }
+    let sA = 0, sT = 0, sH = 0, sTot = 0;
+    owned.forEach(b => {
+      const sc = calcKkiPeriodScore(docs[b.id] || null, lkpmPoinPeriodMode, lkpmPoinMonth, lkpmPoinYear);
+      sA += sc.pAbsen; sT += sc.pTad; sH += sc.pHaf; sTot += sc.total;
+    });
+    const avgTot = round1(sTot / owned.length);
+    return {
+      name: m.name,
+      dpc: m.dpcKecamatan || '',
+      kkiCount: owned.length,
+      pAbsen: round1(sA / owned.length),
+      pTad: round1(sT / owned.length),
+      pHaf: round1(sH / owned.length),
+      total: avgTot,
+      pred: getScorePredicate(avgTot)
+    };
+  }).sort((a, b) => b.total - a.total || b.kkiCount - a.kkiCount || a.name.localeCompare(b.name, 'id'));
+
+  const avgAll = rows.filter(r => r.kkiCount > 0).length
+    ? round1(rows.filter(r => r.kkiCount > 0).reduce((a, r) => a + r.total, 0) / rows.filter(r => r.kkiCount > 0).length)
+    : 0;
+  const sangatRajinCount = rows.filter(r => r.kkiCount > 0 && r.total >= 85).length;
+
+  host.innerHTML = `
+    <div class="rounded-2xl bg-white border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+            <i data-lucide="trophy" class="w-4 h-4 text-amber-500"></i> Peringkat Poin Murabbi
+          </h2>
+          <p class="text-xs text-slate-500 mt-0.5">Periode: <b>${escapeHtml(periodLabel)}</b> &bull; Diambil dari <b>rata-rata poin seluruh KKI aktif</b> yang diampu (Absensi 45 + Tadarrus 25 + Hafalan 30).</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="lkpm-poin-mode" class="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium outline-none focus:ring-2 focus:ring-brand-500">
+            <option value="bulanan" ${lkpmPoinPeriodMode === 'bulanan' ? 'selected' : ''}>Bulanan</option>
+            <option value="tahunan" ${lkpmPoinPeriodMode === 'tahunan' ? 'selected' : ''}>Tahunan</option>
+          </select>
+          <input id="lkpm-poin-month" type="month" value="${escapeHtml(lkpmPoinMonth)}" class="${lkpmPoinPeriodMode === 'bulanan' ? '' : 'hidden'} px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+          <input id="lkpm-poin-year" type="number" min="2020" max="2040" value="${escapeHtml(lkpmPoinYear)}" class="${lkpmPoinPeriodMode === 'tahunan' ? '' : 'hidden'} w-24 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+          <button id="btn-lkpm-poin-refresh" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold">Muat Ulang</button>
+          <button id="btn-lkpm-poin-pdf" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PDF</button>
+          <button id="btn-lkpm-poin-png" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">PNG</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+          <div class="text-[11px] text-slate-500 font-medium">Total Murabbi</div>
+          <div class="text-lg font-bold text-slate-900">${rows.length}</div>
+        </div>
+        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+          <div class="text-[11px] text-slate-500 font-medium">Rata-rata Poin</div>
+          <div class="text-lg font-bold text-brand-800">${avgAll} / 100</div>
+        </div>
+        <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
+          <div class="text-[11px] text-emerald-700 font-medium">Sangat Rajin (≥85)</div>
+          <div class="text-lg font-bold text-emerald-800">${sangatRajinCount}</div>
+        </div>
+        <div class="rounded-xl bg-amber-50 border border-amber-200 p-3">
+          <div class="text-[11px] text-amber-800 font-medium">Peringkat #1</div>
+          <div class="text-xs font-bold text-slate-900 truncate mt-1">${rows[0] && rows[0].kkiCount ? escapeHtml(rows[0].name) : '-'}</div>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto rounded-xl border border-slate-200">
+        <table class="w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <th class="px-3 py-2.5 text-center w-12">#</th>
+              <th class="px-3 py-2.5">Nama Murabbi</th>
+              <th class="px-3 py-2.5 text-center">KKI Aktif</th>
+              <th class="px-3 py-2.5 text-center">Rata Absensi<br><span class="font-normal text-[10px]">(maks 45)</span></th>
+              <th class="px-3 py-2.5 text-center">Rata Tadarrus<br><span class="font-normal text-[10px]">(maks 25)</span></th>
+              <th class="px-3 py-2.5 text-center">Rata Hafalan<br><span class="font-normal text-[10px]">(maks 30)</span></th>
+              <th class="px-3 py-2.5 text-center">Skor Rata²<br><span class="font-normal text-[10px]">(100)</span></th>
+              <th class="px-3 py-2.5 text-center">Predikat</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${rows.length ? rows.map((r, idx) => `
+              <tr class="hover:bg-slate-50/70">
+                <td class="px-3 py-2.5 text-center font-bold ${idx < 3 && r.kkiCount ? 'text-amber-600' : 'text-slate-400'}">${idx + 1}</td>
+                <td class="px-3 py-2.5">
+                  <div class="font-semibold text-slate-900">${escapeHtml(r.name)}</div>
+                  ${r.dpc ? `<div class="text-[11px] text-slate-500">${escapeHtml(r.dpc)}</div>` : ''}
+                </td>
+                <td class="px-3 py-2.5 text-center font-semibold text-slate-700">${r.kkiCount}</td>
+                <td class="px-3 py-2.5 text-center text-slate-700">${r.kkiCount ? r.pAbsen : '-'}</td>
+                <td class="px-3 py-2.5 text-center text-slate-700">${r.kkiCount ? r.pTad : '-'}</td>
+                <td class="px-3 py-2.5 text-center text-slate-700">${r.kkiCount ? r.pHaf : '-'}</td>
+                <td class="px-3 py-2.5 text-center font-extrabold text-brand-900">${r.kkiCount ? r.total : '-'}</td>
+                <td class="px-3 py-2.5 text-center">${r.kkiCount ? `<span class="inline-block px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${r.pred.cls}">${r.pred.label}</span>` : '<span class="text-[11px] text-slate-400 italic">Belum ada KKI</span>'}</td>
+              </tr>
+            `).join('') : `<tr><td colspan="8" class="px-4 py-8 text-center text-xs text-slate-500">Belum ada data murabbi untuk dinilai.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons();
+
+  const mSel = document.getElementById('lkpm-poin-mode');
+  const mInp = document.getElementById('lkpm-poin-month');
+  const yInp = document.getElementById('lkpm-poin-year');
+  if (mSel) mSel.addEventListener('change', () => { lkpmPoinPeriodMode = mSel.value; renderLkpmPoinTab(host); });
+  if (mInp) mInp.addEventListener('change', () => { lkpmPoinMonth = mInp.value || todayISO().slice(0, 7); renderLkpmPoinTab(host); });
+  if (yInp) yInp.addEventListener('change', () => { lkpmPoinYear = String(yInp.value || todayISO().slice(0, 4)).slice(0, 4); renderLkpmPoinTab(host); });
+  const refBtn = document.getElementById('btn-lkpm-poin-refresh');
+  if (refBtn) refBtn.addEventListener('click', async () => { await loadAllLkpmBranchDocs(true); renderLkpmPoinTab(host); });
+
+  const exportLkpmPoin = (fmt) => {
+    _exportFormat = fmt;
+    generateOfficialPDF({
+      title: 'PERINGKAT POIN KEAKTIFAN MURABBI',
+      subtitle: `LKPM DPD Wahdah Islamiyah Wajo — ${periodLabel} (Rata-rata KKI aktif binaan)`,
+      filename: `LKPM_Peringkat_Poin_Murabbi_${periodCode}.${fmt === 'png' ? 'png' : 'pdf'}`,
+      orientation: 'landscape',
+      kpis: [
+        { label: 'Total Murabbi', value: String(rows.length) },
+        { label: 'Rata-rata Poin', value: `${avgAll} / 100` },
+        { label: 'Sangat Rajin (≥85)', value: String(sangatRajinCount) }
+      ],
+      head: ['#', 'Nama Murabbi', 'KKI Aktif', 'Rata Absensi (/45)', 'Rata Tadarrus (/25)', 'Rata Hafalan (/30)', 'Skor Rata² (/100)', 'Predikat'],
+      body: rows.map((r, i) => [i + 1, r.name, r.kkiCount, r.kkiCount ? r.pAbsen : '-', r.kkiCount ? r.pTad : '-', r.kkiCount ? r.pHaf : '-', r.kkiCount ? r.total : '-', r.kkiCount ? r.pred.label : 'Belum ada KKI'])
+    });
+  };
+  document.getElementById('btn-lkpm-poin-pdf').addEventListener('click', () => exportLkpmPoin('pdf'));
+  document.getElementById('btn-lkpm-poin-png').addEventListener('click', () => exportLkpmPoin('png'));
 }
 
 </script>
