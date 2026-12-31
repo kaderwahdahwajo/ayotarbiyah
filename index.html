@@ -106,10 +106,14 @@
             </button>
           </form>
 
-          <div class="pt-3 border-t border-slate-100 text-center">
+          <div class="pt-3 border-t border-slate-100 flex flex-col items-center gap-2 text-center">
             <button id="btn-open-super-admin" type="button" class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-brand-700 transition">
               <i data-lucide="shield-alert" class="w-3.5 h-3.5"></i>
               Panel Kaderisasi WI Wajo
+            </button>
+            <button id="btn-open-lkpm" type="button" class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-brand-700 transition">
+              <i data-lucide="users-round" class="w-3.5 h-3.5"></i>
+              Panel LKPM WI Wajo
             </button>
           </div>
         </div>
@@ -190,6 +194,28 @@
       </div>
     </header>
     <main id="super-admin-content" class="flex-1 max-w-7xl w-full mx-auto px-4 py-5"></main>
+  </div>
+
+  <!-- LKPM WI WAJO VIEW -->
+  <div id="lkpm-view" class="hidden min-h-screen flex flex-col bg-slate-50">
+    <header class="bg-brand-900 text-white shadow-md sticky top-0 z-30 border-b-2 border-amber-400">
+      <div class="max-w-7xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-xl bg-white shadow-sm ring-1 ring-amber-300/80 flex items-center justify-center p-1 shrink-0">
+            <img class="wi-logo-img w-full h-full object-contain" alt="Logo Wahdah Islamiyah" />
+          </div>
+          <div class="min-w-0">
+            <p class="text-[10px] font-bold uppercase tracking-wider text-amber-300 truncate leading-none mb-0.5">LKPM DPD Wahdah Islamiyah Wajo</p>
+            <h1 class="text-sm sm:text-base font-bold truncate leading-tight">Panel LKPM WI Wajo — Data Murabbi &amp; Halaqah</h1>
+          </div>
+        </div>
+        <button id="btn-lkpm-logout" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold transition shrink-0">
+          <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+          <span>Keluar</span>
+        </button>
+      </div>
+    </header>
+    <main id="lkpm-content" class="flex-1 max-w-7xl w-full mx-auto px-4 py-5"></main>
   </div>
 
   <!-- MAIN APP VIEW -->
@@ -394,6 +420,7 @@ const FIREBASE_CFG_STORAGE_KEY = 'administrasi_halaqah_firebase_cfg_v1';
 const ACTIVE_BRANCH_STORAGE_KEY = 'administrasi_halaqah_active_branch_v1';
 const REGISTRY_STORAGE_KEY = 'administrasi_halaqah_registry_v1';
 const DEFAULT_SUPER_ADMIN_PIN = '9999';
+const DEFAULT_LKPM_PIN = '8888';
 
 let currentBranchId = localStorage.getItem(ACTIVE_BRANCH_STORAGE_KEY) || DEFAULT_BRANCH_ID;
 let registryUnsubscribe = null;
@@ -407,6 +434,8 @@ let branchRegistry = (() => {
   } catch (e) {}
   return {
     superAdminPin: DEFAULT_SUPER_ADMIN_PIN,
+    lkpmPin: DEFAULT_LKPM_PIN,
+    murabbis: [],
     branches: [
       { id: DEFAULT_BRANCH_ID, name: 'Zaid bin Abdillah bin Umar bin Khattab II', code: DEFAULT_BRANCH_ID, active: true, createdAt: todayISO() }
     ],
@@ -415,6 +444,40 @@ let branchRegistry = (() => {
   };
 })();
 let isSuperAdminMode = false;
+let isLkpmMode = false;
+
+function ensureMurabbiList() {
+  if (!branchRegistry || typeof branchRegistry !== 'object') return [];
+  if (!Array.isArray(branchRegistry.murabbis)) branchRegistry.murabbis = [];
+  return branchRegistry.murabbis;
+}
+
+function normalizeMurabbiKey(name) {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function getMurabbiById(id) {
+  if (!id) return null;
+  return ensureMurabbiList().find(m => m.id === id) || null;
+}
+
+function getMurabbiByName(name) {
+  const key = normalizeMurabbiKey(name);
+  if (!key) return null;
+  return ensureMurabbiList().find(m => normalizeMurabbiKey(m.name) === key) || null;
+}
+
+function buildMurabbiOptionsHtml(selectedId, selectedName) {
+  const list = [...ensureMurabbiList()].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'id'));
+  const opts = ['<option value="">— Pilih dari Data Murabbi —</option>'];
+  const selKey = normalizeMurabbiKey(selectedName);
+  list.forEach(m => {
+    const sel = (selectedId && m.id === selectedId) || (!selectedId && selKey && normalizeMurabbiKey(m.name) === selKey) ? ' selected' : '';
+    const extra = m.dpcKecamatan ? ` (${m.dpcKecamatan})` : '';
+    opts.push(`<option value="${escapeHtml(m.id)}"${sel}>${escapeHtml(m.name)}${escapeHtml(extra)}</option>`);
+  });
+  return opts.join('');
+}
 
 function getActiveDocId() {
   return currentBranchId || DEFAULT_BRANCH_ID;
@@ -496,6 +559,7 @@ function buildBranchSummary(branchDb) {
     hafalanThisMonth: hafalanMonth,
     lastTadarrusText: lastTadarrus,
     kasActiveThisMonth,
+    murabbiId: branchDb.settings?.murabbiId || '',
     murabbiName: branchDb.settings?.murabbiName || '',
     naqibName: branchDb.settings?.naqibName || '',
     sekretarisName: branchDb.settings?.sekretarisName || '',
@@ -662,6 +726,7 @@ function subscribeRegistry() {
       saveRegistryLocal();
       renderLoginBranchOptions();
       if (isSuperAdminMode) renderSuperAdminDashboard();
+      if (isLkpmMode) renderLkpmDashboard();
     }, () => {});
 }
 
@@ -1459,6 +1524,61 @@ function initLogin() {
       renderSuperAdminDashboard();
     });
   });
+
+  const openLkpmBtn = document.getElementById('btn-open-lkpm');
+  if (openLkpmBtn) {
+    openLkpmBtn.addEventListener('click', () => {
+      openModal(`
+        <form id="lkpm-login-form" class="p-6 space-y-4">
+          <div class="flex items-center gap-2.5">
+            <div class="w-9 h-9 rounded-xl bg-brand-900 text-amber-300 flex items-center justify-center shrink-0">
+              <i data-lucide="users-round" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h3 class="text-base font-bold text-slate-900">Masuk Panel LKPM WI Wajo</h3>
+              <p class="text-xs text-slate-500">Data Murabbi &amp; halaqah yang diampu</p>
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">PIN LKPM WI Wajo</label>
+            <input id="lkpm-login-pin" type="password" inputmode="numeric" maxlength="10" placeholder="••••" class="w-full text-center tracking-[0.4em] text-lg font-bold px-4 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none" required autofocus />
+            <p id="lkpm-login-err" class="hidden text-xs text-rose-600 font-medium mt-1.5 text-center"></p>
+          </div>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium">Batal</button>
+            <button type="submit" class="px-4 py-2 rounded-xl bg-brand-800 hover:bg-brand-900 text-white text-sm font-semibold">Masuk</button>
+          </div>
+        </form>
+      `);
+      if (window.lucide) lucide.createIcons();
+      document.getElementById('lkpm-login-form').addEventListener('submit', e => {
+        e.preventDefault();
+        const pin = document.getElementById('lkpm-login-pin').value.trim();
+        const expected = branchRegistry.lkpmPin || DEFAULT_LKPM_PIN;
+        if (pin !== expected) {
+          const err = document.getElementById('lkpm-login-err');
+          err.textContent = 'PIN LKPM WI Wajo tidak sesuai.';
+          err.classList.remove('hidden');
+          return;
+        }
+        isLkpmMode = true;
+        closeModal();
+        document.getElementById('login-view').classList.add('hidden');
+        document.getElementById('lkpm-view').classList.remove('hidden');
+        renderLkpmDashboard();
+      });
+    });
+  }
+
+  const lkpmLogoutBtn = document.getElementById('btn-lkpm-logout');
+  if (lkpmLogoutBtn) {
+    lkpmLogoutBtn.addEventListener('click', () => {
+      isLkpmMode = false;
+      document.getElementById('lkpm-view').classList.add('hidden');
+      document.getElementById('login-view').classList.remove('hidden');
+      showBranchGateStep();
+    });
+  }
 
   document.getElementById('btn-sa-logout').addEventListener('click', () => {
     isSuperAdminMode = false;
@@ -3482,8 +3602,11 @@ function renderPesertaTab(main) {
             </select>
           </div>
           <div>
-            <label for="set-murabbi" class="block text-sm font-bold text-slate-800 mb-1.5">Nama Murabbi (1 Isian)</label>
-            <input id="set-murabbi" type="text" value="${escapeHtml(db.settings.murabbiName || '')}" placeholder="Nama lengkap murabbi..." class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+            <label for="set-murabbi-select" class="block text-sm font-bold text-slate-800 mb-1.5">Murabbi (Data LKPM)</label>
+            <select id="set-murabbi-select" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-brand-500">
+              ${buildMurabbiOptionsHtml(db.settings.murabbiId || '', db.settings.murabbiName || '')}
+            </select>
+            <input id="set-murabbi" type="text" value="${escapeHtml(db.settings.murabbiName || '')}" placeholder="Atau ketik nama murabbi..." class="mt-2 w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs outline-none focus:ring-2 focus:ring-brand-500 focus:bg-white" />
           </div>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
@@ -3554,11 +3677,30 @@ function renderPesertaTab(main) {
     </div>
   `;
 
+  const _mrbSelEl = document.getElementById('set-murabbi-select');
+  const _mrbTxtEl = document.getElementById('set-murabbi');
+  if (_mrbSelEl && _mrbTxtEl) {
+    _mrbSelEl.addEventListener('change', () => {
+      const m = getMurabbiById(_mrbSelEl.value);
+      if (m) _mrbTxtEl.value = m.name || '';
+    });
+  }
+
   document.getElementById('btn-save-murabbi').addEventListener('click', () => {
     db.settings.kkiName = document.getElementById('set-kki').value.trim();
     db.settings.dpcKecamatan = document.getElementById('set-dpc').value;
     db.settings.marhalah = document.getElementById('set-marhalah').value;
-    db.settings.murabbiName = document.getElementById('set-murabbi').value.trim();
+    const chosenMrbId = _mrbSelEl ? _mrbSelEl.value : '';
+    const chosenMrb = getMurabbiById(chosenMrbId);
+    const typedMrb = (_mrbTxtEl ? _mrbTxtEl.value : '').trim();
+    if (chosenMrb) {
+      db.settings.murabbiId = chosenMrb.id;
+      db.settings.murabbiName = chosenMrb.name;
+    } else {
+      const matchedMrb = getMurabbiByName(typedMrb);
+      db.settings.murabbiId = matchedMrb ? matchedMrb.id : '';
+      db.settings.murabbiName = matchedMrb ? matchedMrb.name : typedMrb;
+    }
     db.settings.naqibName = document.getElementById('set-naqib').value.trim();
     db.settings.sekretarisName = document.getElementById('set-sekretaris').value.trim();
     db.settings.bendaharaName = document.getElementById('set-bendahara').value.trim();
@@ -4904,10 +5046,15 @@ function renderSuperAdminDashboard() {
                 }, { merge: true });
               }
               if (parsed.registry && Array.isArray(parsed.registry.branches)) {
+                const keepSaPin = (branchRegistry && branchRegistry.superAdminPin) || parsed.registry.superAdminPin || DEFAULT_SUPER_ADMIN_PIN;
+                const keepLkpmPin = (branchRegistry && branchRegistry.lkpmPin) || parsed.registry.lkpmPin || DEFAULT_LKPM_PIN;
                 branchRegistry = parsed.registry;
+                branchRegistry.superAdminPin = keepSaPin;
+                branchRegistry.lkpmPin = keepLkpmPin;
+                if (!Array.isArray(branchRegistry.murabbis)) branchRegistry.murabbis = [];
                 branchRegistry.updatedAt = now;
                 saveRegistryLocal();
-                await firestoreDb.collection(FIREBASE_COLLECTION).doc(REGISTRY_DOC_ID).set(branchRegistry, { merge: true });
+                await firestoreDb.collection(FIREBASE_COLLECTION).doc(REGISTRY_DOC_ID).set(branchRegistry);
               }
               closeModal();
               await syncAllSummaries(false);
@@ -5140,6 +5287,12 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
           </div>
         </div>
         <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Murabbi Pengampu <span class="font-normal text-slate-400">(opsional — dari Data Murabbi LKPM)</span></label>
+          <select id="sab-murabbi" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-brand-500">
+            ${buildMurabbiOptionsHtml('', '')}
+          </select>
+        </div>
+        <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1">Kode KKI (6 Angka Acak)</label>
           <div class="flex gap-2">
             <input id="sab-code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="6 digit angka" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono font-bold tracking-[0.2em] text-center outline-none focus:ring-2 focus:ring-brand-500" required />
@@ -5215,6 +5368,9 @@ Wassalamu'alaikum warahmatullahi wabarakatuh.`;
       newDb.settings.kkiName = name;
       newDb.settings.dpcKecamatan = document.getElementById('sab-dpc').value;
       newDb.settings.marhalah = document.getElementById('sab-marhalah').value;
+      const _sabMrb = getMurabbiById((document.getElementById('sab-murabbi') || {}).value || '');
+      newDb.settings.murabbiId = _sabMrb ? _sabMrb.id : '';
+      newDb.settings.murabbiName = _sabMrb ? _sabMrb.name : '';
       newDb.settings.pins = { naqib: pinN, sekretaris: pinS, bendahara: pinB };
       const newMeta = { id: code, name: displayName, code, active: true, createdAt: todayISO() };
       const newSummary = buildBranchSummary(newDb);
@@ -5948,6 +6104,531 @@ window.addEventListener('DOMContentLoaded', () => {
   initLogin();
   initFirebase();
 });
+
+// =========================================================
+// PANEL LKPM WI WAJO — DATA MURABBI & HALAQAH YANG DIAMPU
+// =========================================================
+let lkpmSearchQuery = '';
+
+function persistLkpmRegistry() {
+  branchRegistry.updatedAt = Date.now();
+  saveRegistryLocal();
+  if (firestoreDb) {
+    return firestoreDb.collection(FIREBASE_COLLECTION).doc(REGISTRY_DOC_ID).set(branchRegistry, { merge: true }).catch(() => {});
+  }
+  return Promise.resolve();
+}
+
+function getBranchesForMurabbi(mrb) {
+  const branches = branchRegistry.branches || [];
+  const summaries = branchRegistry.summaries || {};
+  const mKey = normalizeMurabbiKey(mrb.name);
+  return branches.filter(b => {
+    const sum = summaries[b.id] || {};
+    if (sum.murabbiId && sum.murabbiId === mrb.id) return true;
+    if (b.murabbiId && b.murabbiId === mrb.id) return true;
+    if (!sum.murabbiId && !b.murabbiId && mKey && normalizeMurabbiKey(sum.murabbiName || b.murabbiName || '') === mKey) return true;
+    return false;
+  });
+}
+
+function getUnassignedBranchesForLkpm() {
+  const murabbis = ensureMurabbiList();
+  const assignedIds = new Set();
+  murabbis.forEach(m => getBranchesForMurabbi(m).forEach(b => assignedIds.add(b.id)));
+  return (branchRegistry.branches || []).filter(b => !assignedIds.has(b.id));
+}
+
+function getUnimportedMurabbiNames() {
+  const murabbis = ensureMurabbiList();
+  const existingKeys = new Set(murabbis.map(m => normalizeMurabbiKey(m.name)));
+  const found = new Map();
+  const summaries = branchRegistry.summaries || {};
+  (branchRegistry.branches || []).forEach(b => {
+    const nm = String((summaries[b.id] && summaries[b.id].murabbiName) || b.murabbiName || '').trim();
+    const k = normalizeMurabbiKey(nm);
+    if (k && !existingKeys.has(k) && !found.has(k)) {
+      found.set(k, { name: nm, dpcKecamatan: (summaries[b.id] && summaries[b.id].dpcKecamatan) || b.dpcKecamatan || '' });
+    }
+  });
+  return Array.from(found.values());
+}
+
+async function syncBranchMurabbiFields(branchId, murabbiId, murabbiName) {
+  const b = (branchRegistry.branches || []).find(x => x.id === branchId);
+  if (b) {
+    b.murabbiId = murabbiId || '';
+    b.murabbiName = murabbiName || '';
+  }
+  if (!branchRegistry.summaries) branchRegistry.summaries = {};
+  if (!branchRegistry.summaries[branchId]) branchRegistry.summaries[branchId] = {};
+  branchRegistry.summaries[branchId].murabbiId = murabbiId || '';
+  branchRegistry.summaries[branchId].murabbiName = murabbiName || '';
+  branchRegistry.summaries[branchId].updatedAt = Date.now();
+
+  if (firestoreDb) {
+    try {
+      const snap = await firestoreDb.collection(FIREBASE_COLLECTION).doc(branchId).get();
+      if (snap.exists && snap.data() && snap.data().payload) {
+        const parsed = JSON.parse(snap.data().payload);
+        if (parsed && parsed.settings) {
+          parsed.settings.murabbiId = murabbiId || '';
+          parsed.settings.murabbiName = murabbiName || '';
+          await firestoreDb.collection(FIREBASE_COLLECTION).doc(branchId).set({
+            payload: JSON.stringify(parsed),
+            updatedAt: Date.now()
+          });
+        }
+      }
+    } catch (e) {}
+  }
+  if (branchId === getActiveDocId() && db && db.settings) {
+    db.settings.murabbiId = murabbiId || '';
+    db.settings.murabbiName = murabbiName || '';
+    try { localStorage.setItem(getActiveStorageKey(), JSON.stringify(db)); } catch (e) {}
+  }
+}
+
+function renderLkpmDashboard() {
+  const root = document.getElementById('lkpm-content');
+  if (!root) return;
+  const murabbis = ensureMurabbiList();
+  const branches = branchRegistry.branches || [];
+  const summaries = branchRegistry.summaries || {};
+  const unimported = getUnimportedMurabbiNames();
+  const unassigned = getUnassignedBranchesForLkpm();
+
+  const totalMembers = branches.reduce((acc, b) => acc + (summaries[b.id]?.memberCount || 0), 0);
+  const mappedCount = branches.length - unassigned.length;
+
+  const q = lkpmSearchQuery.trim().toLowerCase();
+  const filtered = [...murabbis]
+    .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'id'))
+    .filter(m => {
+      if (!q) return true;
+      const bNames = getBranchesForMurabbi(m).map(b => (summaries[b.id]?.kkiName || b.name || '').toLowerCase()).join(' ');
+      return (m.name || '').toLowerCase().includes(q)
+        || (m.dpcKecamatan || '').toLowerCase().includes(q)
+        || (m.phone || '').toLowerCase().includes(q)
+        || bNames.includes(q);
+    });
+
+  root.innerHTML = `
+    <div class="space-y-5">
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Total Murabbi</div>
+          <div class="text-2xl font-extrabold text-brand-900 mt-1">${murabbis.length}</div>
+        </div>
+        <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">KKI Terpetakan</div>
+          <div class="text-2xl font-extrabold text-emerald-700 mt-1">${mappedCount} <span class="text-sm font-medium text-slate-400">/ ${branches.length}</span></div>
+        </div>
+        <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Belum Punya Murabbi</div>
+          <div class="text-2xl font-extrabold ${unassigned.length ? 'text-amber-600' : 'text-slate-700'} mt-1">${unassigned.length}</div>
+        </div>
+        <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Total Peserta Aktif</div>
+          <div class="text-2xl font-extrabold text-slate-900 mt-1">${totalMembers}</div>
+        </div>
+      </div>
+
+      ${unimported.length ? `
+        <div class="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs sm:text-sm text-amber-900">
+            Ditemukan <b>${unimported.length}</b> nama murabbi di data KKI yang belum masuk ke Data Murabbi LKPM:
+            <span class="font-medium">${unimported.map(x => escapeHtml(x.name)).join(', ')}</span>
+          </div>
+          <button id="btn-lkpm-import-existing" type="button" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold transition shrink-0">
+            Sinkronkan Sekarang
+          </button>
+        </div>
+      ` : ''}
+
+      <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Data Murabbi &amp; Halaqah yang Diampu</h2>
+            <p class="text-xs text-slate-500">Nama murabbi wajib diisi; nomor HP, DPC, dan catatan bersifat opsional. Perubahan nama otomatis tersinkron ke KKI binaannya.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="btn-lkpm-add" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs sm:text-sm font-semibold transition">
+              <i data-lucide="user-plus" class="w-4 h-4"></i> Tambah Murabbi
+            </button>
+            <button id="btn-lkpm-pdf" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition">
+              <i data-lucide="file-down" class="w-4 h-4"></i> PDF
+            </button>
+            <button id="btn-lkpm-png" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition">
+              <i data-lucide="image-down" class="w-4 h-4"></i> PNG
+            </button>
+            <button id="btn-lkpm-pin" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition">
+              <i data-lucide="key-round" class="w-4 h-4"></i> Ubah PIN
+            </button>
+          </div>
+        </div>
+
+        <div class="relative">
+          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+          <input id="lkpm-search" type="text" value="${escapeHtml(lkpmSearchQuery)}" placeholder="Cari nama murabbi, DPC, atau nama KKI..." class="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+        </div>
+
+        <div class="overflow-x-auto rounded-xl border border-slate-200">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th class="px-3.5 py-2.5 w-10 text-center">No</th>
+                <th class="px-3.5 py-2.5">Data Murabbi</th>
+                <th class="px-3.5 py-2.5">KKI / Halaqah yang Diampu</th>
+                <th class="px-3.5 py-2.5 text-center whitespace-nowrap">Total Peserta</th>
+                <th class="px-3.5 py-2.5 text-right whitespace-nowrap">Aksi</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${filtered.length ? filtered.map((m, idx) => {
+                const owned = getBranchesForMurabbi(m);
+                const ownedMem = owned.reduce((acc, b) => acc + (summaries[b.id]?.memberCount || 0), 0);
+                return `
+                  <tr class="hover:bg-slate-50/70 align-top">
+                    <td class="px-3.5 py-3 text-center text-slate-400 font-medium">${idx + 1}</td>
+                    <td class="px-3.5 py-3">
+                      <div class="font-bold text-slate-900">${escapeHtml(m.name)}</div>
+                      <div class="text-[11px] text-slate-500 mt-0.5 space-y-0.5">
+                        ${m.dpcKecamatan ? `<div>${escapeHtml(m.dpcKecamatan)}</div>` : ''}
+                        ${m.phone ? `<div>HP/WA: ${escapeHtml(m.phone)}</div>` : ''}
+                        ${m.notes ? `<div class="italic text-slate-400">${escapeHtml(m.notes)}</div>` : ''}
+                      </div>
+                    </td>
+                    <td class="px-3.5 py-3">
+                      ${owned.length ? `
+                        <div class="flex flex-wrap gap-1.5">
+                          ${owned.map(b => {
+                            const sum = summaries[b.id] || {};
+                            const label = sum.kkiName || b.name || b.id;
+                            const isArc = b.active === false;
+                            return `
+                              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] ${isArc ? 'bg-slate-100 border-slate-200 text-slate-500' : 'bg-brand-50 border-brand-200 text-brand-900'}">
+                                <span class="font-semibold">${escapeHtml(label)}</span>
+                                ${sum.marhalah ? `<span class="text-slate-500">(${escapeHtml(sum.marhalah)})</span>` : ''}
+                                <span class="font-mono text-[10px] px-1 rounded bg-white/80 text-slate-600">${escapeHtml(b.code || b.id)}</span>
+                                ${isArc ? '<span class="text-[10px] font-bold text-rose-600">Arsip</span>' : ''}
+                              </span>
+                            `;
+                          }).join('')}
+                        </div>
+                      ` : '<span class="text-xs text-slate-400 italic">Belum ada KKI terhubung</span>'}
+                    </td>
+                    <td class="px-3.5 py-3 text-center font-bold text-slate-800">${ownedMem}</td>
+                    <td class="px-3.5 py-3 text-right whitespace-nowrap">
+                      <div class="inline-flex items-center gap-1">
+                        <button type="button" data-lkpm-assign="${escapeHtml(m.id)}" title="Atur Halaqah" class="px-2.5 py-1.5 rounded-lg border border-brand-200 bg-brand-50 hover:bg-brand-100 text-brand-800 text-[11px] font-semibold transition">Atur KKI</button>
+                        <button type="button" data-lkpm-edit="${escapeHtml(m.id)}" title="Edit Murabbi" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 transition"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                        <button type="button" data-lkpm-del="${escapeHtml(m.id)}" title="Hapus Murabbi" class="p-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-600 transition"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('') : `<tr><td colspan="5" class="px-4 py-10 text-center text-xs text-slate-500">Belum ada data murabbi${q ? ' yang cocok dengan pencarian' : ''}. Klik <b>Tambah Murabbi</b> untuk mulai mengisi.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      ${unassigned.length ? `
+        <div class="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm space-y-3">
+          <div>
+            <h3 class="text-sm font-bold text-slate-900">KKI Belum Terhubung ke Data Murabbi (${unassigned.length})</h3>
+            <p class="text-xs text-slate-500">Klik <b>Atur KKI</b> pada salah satu Murabbi di atas untuk menghubungkan halaqah berikut.</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            ${unassigned.map(b => {
+              const sum = summaries[b.id] || {};
+              return `
+                <div class="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50/70 text-xs">
+                  <div class="font-semibold text-slate-800">${escapeHtml(sum.kkiName || b.name || b.id)} <span class="font-mono text-[10px] text-slate-500">${escapeHtml(b.code || b.id)}</span></div>
+                  <div class="text-[11px] text-slate-500">${escapeHtml(sum.marhalah || 'Marhalah -')} &bull; ${escapeHtml(sum.dpcKecamatan || 'DPC -')}${sum.murabbiName ? ` &bull; Tertulis: ${escapeHtml(sum.murabbiName)}` : ''}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+
+  if (window.lucide) lucide.createIcons();
+
+  const searchEl = document.getElementById('lkpm-search');
+  if (searchEl) {
+    searchEl.addEventListener('input', () => {
+      lkpmSearchQuery = searchEl.value;
+      const pos = searchEl.selectionStart;
+      renderLkpmDashboard();
+      const next = document.getElementById('lkpm-search');
+      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+    });
+  }
+
+  const impBtn = document.getElementById('btn-lkpm-import-existing');
+  if (impBtn) {
+    impBtn.addEventListener('click', async () => {
+      const list = ensureMurabbiList();
+      let added = 0;
+      for (const item of unimported) {
+        const newMrb = {
+          id: uid('mrb'),
+          name: item.name,
+          phone: '',
+          dpcKecamatan: item.dpcKecamatan || '',
+          notes: '',
+          createdAt: todayISO()
+        };
+        list.push(newMrb);
+        added++;
+        // Link matching branches by id
+        const key = normalizeMurabbiKey(item.name);
+        for (const b of (branchRegistry.branches || [])) {
+          const sumName = (branchRegistry.summaries && branchRegistry.summaries[b.id] && branchRegistry.summaries[b.id].murabbiName) || b.murabbiName || '';
+          if (normalizeMurabbiKey(sumName) === key) {
+            await syncBranchMurabbiFields(b.id, newMrb.id, newMrb.name);
+          }
+        }
+      }
+      await persistLkpmRegistry();
+      renderLkpmDashboard();
+      showToast(`${added} murabbi berhasil disinkronkan dari data KKI.`);
+    });
+  }
+
+  const openMurabbiModal = (existing) => {
+    const isEdit = !!existing;
+    openModal(`
+      <form id="lkpm-mrb-form" class="p-6 space-y-4">
+        <h3 class="text-base font-bold text-slate-900">${isEdit ? 'Edit Data Murabbi' : 'Tambah Murabbi Baru'}</h3>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Nama Murabbi <span class="text-rose-500">*</span></label>
+          <input id="lkm-name" type="text" value="${escapeHtml(existing?.name || '')}" placeholder="Nama lengkap murabbi" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" required autofocus />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">No. HP / WhatsApp <span class="font-normal text-slate-400">(opsional)</span></label>
+            <input id="lkm-phone" type="text" value="${escapeHtml(existing?.phone || '')}" placeholder="08..." class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">DPC Kecamatan <span class="font-normal text-slate-400">(opsional)</span></label>
+            <select id="lkm-dpc" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none focus:ring-2 focus:ring-brand-500">
+              ${buildDpcOptionsHtml(existing?.dpcKecamatan || '')}
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Catatan <span class="font-normal text-slate-400">(opsional)</span></label>
+          <textarea id="lkm-notes" rows="2" placeholder="Keterangan tambahan jika ada..." class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500">${escapeHtml(existing?.notes || '')}</textarea>
+        </div>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium">Batal</button>
+          <button type="submit" class="px-4 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-sm font-semibold">${isEdit ? 'Simpan Perubahan' : 'Simpan Murabbi'}</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('lkpm-mrb-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const name = document.getElementById('lkm-name').value.trim();
+      if (!name) { showToast('Nama murabbi wajib diisi.', 'warning'); return; }
+      const phone = document.getElementById('lkm-phone').value.trim();
+      const dpcKecamatan = document.getElementById('lkm-dpc').value;
+      const notes = document.getElementById('lkm-notes').value.trim();
+
+      const list = ensureMurabbiList();
+      if (isEdit) {
+        const oldName = existing.name;
+        existing.name = name;
+        existing.phone = phone;
+        existing.dpcKecamatan = dpcKecamatan;
+        existing.notes = notes;
+        if (oldName !== name) {
+          const owned = getBranchesForMurabbi({ ...existing, name: oldName });
+          for (const b of owned) {
+            await syncBranchMurabbiFields(b.id, existing.id, name);
+          }
+        }
+        await persistLkpmRegistry();
+        closeModal();
+        renderLkpmDashboard();
+        showToast('Data murabbi diperbarui & tersinkron ke KKI binaannya.');
+      } else {
+        list.push({ id: uid('mrb'), name, phone, dpcKecamatan, notes, createdAt: todayISO() });
+        await persistLkpmRegistry();
+        closeModal();
+        renderLkpmDashboard();
+        showToast(`Murabbi "${name}" berhasil ditambahkan.`);
+      }
+    });
+  };
+
+  document.getElementById('btn-lkpm-add').addEventListener('click', () => openMurabbiModal(null));
+
+  root.querySelectorAll('[data-lkpm-edit]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = getMurabbiById(btn.dataset.lkpmEdit);
+      if (m) openMurabbiModal(m);
+    });
+  });
+
+  root.querySelectorAll('[data-lkpm-del]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = getMurabbiById(btn.dataset.lkpmDel);
+      if (!m) return;
+      const owned = getBranchesForMurabbi(m);
+      openModal(`
+        <div class="p-6 space-y-4">
+          <h3 class="text-base font-bold text-slate-900">Hapus Data Murabbi?</h3>
+          <p class="text-xs sm:text-sm text-slate-600">
+            Hapus <b>${escapeHtml(m.name)}</b> dari daftar murabbi LKPM?
+            ${owned.length ? `Saat ini ada <b>${owned.length} KKI</b> yang terhubung — data KKI tetap aman dan statusnya akan menjadi <i>Belum Punya Murabbi</i>.` : ''}
+          </p>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium">Batal</button>
+            <button id="btn-lkpm-del-confirm" type="button" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold">Hapus</button>
+          </div>
+        </div>
+      `);
+      document.getElementById('btn-lkpm-del-confirm').addEventListener('click', async () => {
+        for (const b of owned) {
+          await syncBranchMurabbiFields(b.id, '', '');
+        }
+        branchRegistry.murabbis = ensureMurabbiList().filter(x => x.id !== m.id);
+        await persistLkpmRegistry();
+        closeModal();
+        renderLkpmDashboard();
+        showToast(`Data murabbi "${m.name}" dihapus.`);
+      });
+    });
+  });
+
+  root.querySelectorAll('[data-lkpm-assign]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = getMurabbiById(btn.dataset.lkpmAssign);
+      if (!m) return;
+      const ownedIds = new Set(getBranchesForMurabbi(m).map(b => b.id));
+      const allB = branchRegistry.branches || [];
+      openModal(`
+        <form id="lkpm-assign-form" class="p-6 space-y-4">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">Atur Halaqah (KKI) — ${escapeHtml(m.name)}</h3>
+            <p class="text-xs text-slate-500">Centang KKI yang diampu oleh murabbi ini. Perubahan otomatis tersinkron ke identitas KKI.</p>
+          </div>
+          <div class="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+            ${allB.length ? allB.map(b => {
+              const sum = summaries[b.id] || {};
+              const checked = ownedIds.has(b.id) ? 'checked' : '';
+              const otherMrb = !checked && sum.murabbiName ? ` • Saat ini: ${sum.murabbiName}` : '';
+              return `
+                <label class="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer">
+                  <input type="checkbox" name="lkpm-branch" value="${escapeHtml(b.id)}" ${checked} class="mt-0.5 rounded border-slate-300 text-brand-700 focus:ring-brand-500" />
+                  <div class="min-w-0 text-xs">
+                    <div class="font-semibold text-slate-800">${escapeHtml(sum.kkiName || b.name || b.id)} <span class="font-mono text-[10px] text-slate-500">(${escapeHtml(b.code || b.id)})</span>${b.active === false ? ' <span class="text-rose-600 font-bold">[Arsip]</span>' : ''}</div>
+                    <div class="text-[11px] text-slate-500">${escapeHtml(sum.marhalah || 'Marhalah -')} &bull; ${escapeHtml(sum.dpcKecamatan || 'DPC -')} &bull; ${sum.memberCount || 0} peserta${escapeHtml(otherMrb)}</div>
+                  </div>
+                </label>
+              `;
+            }).join('') : '<div class="text-xs text-slate-500 py-4 text-center">Belum ada KKI terdaftar.</div>'}
+          </div>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium">Batal</button>
+            <button type="submit" class="px-4 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-sm font-semibold">Simpan Pemetaan</button>
+          </div>
+        </form>
+      `);
+      document.getElementById('lkpm-assign-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const checkedIds = new Set(Array.from(e.target.querySelectorAll('input[name="lkpm-branch"]:checked')).map(el => el.value));
+        for (const b of allB) {
+          if (checkedIds.has(b.id)) {
+            await syncBranchMurabbiFields(b.id, m.id, m.name);
+          } else if (ownedIds.has(b.id)) {
+            await syncBranchMurabbiFields(b.id, '', '');
+          }
+        }
+        await persistLkpmRegistry();
+        closeModal();
+        renderLkpmDashboard();
+        showToast(`Halaqah binaan ${m.name} berhasil disimpan & disinkronkan.`);
+      });
+    });
+  });
+
+  const exportLkpmReport = (fmt) => {
+    const head = ['No', 'Nama Murabbi', 'HP / WA', 'DPC', 'KKI / Halaqah yang Diampu', 'Jml KKI', 'Peserta'];
+    const body = [...murabbis]
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'id'))
+      .map((m, idx) => {
+        const owned = getBranchesForMurabbi(m);
+        const ownedMem = owned.reduce((acc, b) => acc + (summaries[b.id]?.memberCount || 0), 0);
+        const kkiText = owned.map(b => {
+          const sum = summaries[b.id] || {};
+          return `${sum.kkiName || b.name || b.id}${sum.marhalah ? ' (' + sum.marhalah + ')' : ''}`;
+        }).join('\n') || '-';
+        return [idx + 1, m.name, m.phone || '-', m.dpcKecamatan || '-', kkiText, owned.length, ownedMem];
+      });
+    _exportFormat = fmt;
+    generateOfficialPDF({
+      title: 'DATA MURABBI & HALAQAH BINAAN',
+      subtitle: `LKPM DPD Wahdah Islamiyah Wajo — Dicetak ${formatDateID(todayISO())}`,
+      filename: `LKPM_Data_Murabbi_Halaqah_${todayISO()}.${fmt === 'png' ? 'png' : 'pdf'}`,
+      orientation: 'landscape',
+      kpis: [
+        { label: 'Total Murabbi', value: String(murabbis.length) },
+        { label: 'KKI Terpetakan', value: `${mappedCount} / ${branches.length}` },
+        { label: 'Belum Punya Murabbi', value: String(unassigned.length) },
+        { label: 'Total Peserta Aktif', value: String(totalMembers) }
+      ],
+      head,
+      body
+    });
+  };
+
+  document.getElementById('btn-lkpm-pdf').addEventListener('click', () => exportLkpmReport('pdf'));
+  document.getElementById('btn-lkpm-png').addEventListener('click', () => exportLkpmReport('png'));
+
+  document.getElementById('btn-lkpm-pin').addEventListener('click', () => {
+    openModal(`
+      <form id="lkpm-change-pin-form" class="p-6 space-y-4">
+        <h3 class="text-base font-bold text-slate-900">Ubah PIN Panel LKPM WI Wajo</h3>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">PIN Lama</label>
+          <input id="lkp-old" type="password" inputmode="numeric" maxlength="10" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" required />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">PIN Baru (4–10 angka)</label>
+          <input id="lkp-new" type="password" inputmode="numeric" minlength="4" maxlength="10" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-brand-500" required />
+        </div>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium">Batal</button>
+          <button type="submit" class="px-4 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-sm font-semibold">Simpan PIN</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('lkpm-change-pin-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const oldPin = document.getElementById('lkp-old').value.trim();
+      const newPin = document.getElementById('lkp-new').value.trim();
+      if (oldPin !== (branchRegistry.lkpmPin || DEFAULT_LKPM_PIN)) {
+        showToast('PIN lama tidak sesuai.', 'error');
+        return;
+      }
+      if (!/^\d{4,10}$/.test(newPin)) {
+        showToast('PIN baru harus berupa 4–10 angka.', 'warning');
+        return;
+      }
+      branchRegistry.lkpmPin = newPin;
+      await persistLkpmRegistry();
+      closeModal();
+      showToast('PIN Panel LKPM WI Wajo berhasil diperbarui.');
+    });
+  });
+}
+
 </script>
 </body>
 </html>
